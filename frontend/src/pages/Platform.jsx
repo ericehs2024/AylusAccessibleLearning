@@ -305,7 +305,7 @@ export default function Platform() {
 
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
         <div>
-          <h2 style={{ marginBottom: 6, fontFamily:"'Montserrat', sans-serif" }}>Hour Compiler</h2>
+          <h2 style={{ marginBottom: 6, fontFamily:"'Montserrat', sans-serif" }}>Aylus Hour Compiler</h2>
           <p style={{ color: '#5f6368', fontSize: 14, maxWidth: 720, lineHeight: 1.6, fontFamily:"'Lato', sans-serif" }}>
             Paste your branch link, choose a date range, and get a summary of volunteer hours you can download.
           </p>
@@ -314,12 +314,10 @@ export default function Platform() {
 
       {/* Form */}
       <form onSubmit={handleSubmit} className="wire-card" style={{ padding: 20, marginTop: 16 }}>
-        <h3 style={{ marginBottom: 14, fontFamily: "'Montserrat', sans-serif", fontSize: 15 }}>Run Hour Compiler</h3>
-
         <label className="label" htmlFor="platform-url">Branch URL *</label>
         <input id="platform-url" className="input" placeholder="https://aylus.org/your-branch/" value={url} onChange={e => setUrl(e.target.value)} required aria-required="true" style={{ borderWidth: 2, borderColor: '#000' }} />
 
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14, marginTop: 14 }}>
+        <div className="date-range-grid" style={{ marginTop: 14 }}>
           <div>
             <label className="label" htmlFor="platform-start">Start date (inclusive)</label>
             <input id="platform-start" className="input" type="date" value={startDate} onChange={e => setStartDate(e.target.value)} />

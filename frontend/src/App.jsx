@@ -69,10 +69,12 @@ function HeroHeader(){
 }
 
 export default function App(){
+  const loc = useLocation()
+  const hideChrome = new URLSearchParams(loc.search).get('header') === '0'
   return (
     <>
-      <SiteHeader/>
-      <Navbar/>
+      {!hideChrome && <SiteHeader/>}
+      {!hideChrome && <Navbar/>}
       <RouteTracker/>
       <main style={{flex:1, display:'flex', flexDirection:'column'}}>
         <Routes>
@@ -107,9 +109,11 @@ export default function App(){
           <Route path="/branch/:id/admin/resources" element={<AdminResourcesEditor/>} />
         </Routes>
       </main>
-      <footer style={{textAlign:'center', padding:'32px', fontSize:13}}>
-        © {new Date().getFullYear()} Aylus Accessible Learning • Non-profit Organization • <Link to="/guide" style={{color:'#fff', fontWeight:700}}>User Guide</Link>
-      </footer>
+      {!hideChrome && (
+        <footer style={{textAlign:'center', padding:'32px', fontSize:13}}>
+          © {new Date().getFullYear()} Aylus Accessible Learning • Non-profit Organization • <Link to="/guide" style={{color:'#fff', fontWeight:700}}>User Guide</Link>
+        </footer>
+      )}
     </>
   )
 }
