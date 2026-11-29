@@ -48,6 +48,8 @@ nav.navbar { background: #dd4444; border-bottom: 1px solid #b51c1c; position: st
 .btn-small { padding:7px 12px; font-size:12px; border-radius:4px; }
 .btn-danger { background:#222; border-color:#222; }
 .btn-danger:hover { background:#000; }
+.btn:disabled, .btn[disabled], .btn:disabled:hover, .btn[disabled]:hover { background:#e0e0e0 !important; color:#8a8a8a !important; border-color:#c8c8c8 !important; cursor:not-allowed; }
+.btn-outline:disabled, .btn-outline[disabled], .btn-outline:disabled:hover, .btn-outline[disabled]:hover { background:#f3f3f3 !important; color:#9a9a9a !important; border-color:#d0d0d0 !important; }
 
 /* Hero - white on F5F5F5 */
 .hero { background: #FFFFFF; color:#333; padding:36px 20px 30px; text-align:left; border-bottom: 1px solid #e5e5e5; border-top: 6px solid #dd4444; }
@@ -181,3 +183,9 @@ html, body { background: #F5F5F5 !important; }
 
 /* please-wait overlay spinner - frontier red */
 @keyframes spin { to { transform: rotate(360deg); } }
+
+/* Hour Compiler results score cards: one row on desktop, 2-up on tablet, 1-up on small phones */
+.results-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-top: 14px; }
+.results-grid > .wire-card { min-width: 0; }
+@media (max-width: 560px){ .results-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 380px){ .results-grid { grid-template-columns: 1fr; } }

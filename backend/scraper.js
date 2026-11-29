@@ -71,6 +71,54 @@ setInterval(() => {
   }
 }, CACHE_TTL_MS);
 
+// Strip punctuation that commonly trails a bare URL in prose, while keeping a
+// trailing slash (Aylus activity URLs end with "/").
+function trimTrailingUrlPunct(raw) {
+  let s = String(raw).trim();
+  s = s.replace(/[.,;:!?'"<>]+$/, '');
+  // Drop unbalanced closing brackets/parens (keep ones that belong to the URL).
+  while (s.length) {
+    const last = s[s.length - 1];
+    const opener = { ')': '(', ']': '[', '}': '{' }[last];
+    if (opener) {
+      const opens = s.split(opener).length - 1;
+      const closes = s.split(last).length - 1;
+      if (closes > opens) {
+        s = s.slice(0, -1).replace(/[.,;:!?'"<>]+$/, '');
+        continue;
+      }
+    }
+    break;
+  }
+  return s;
+}
+
+// Collect bare URLs that appear as visible text (not href/src attributes).
+// Some branches paste activity links as plain text instead of anchor tags.
+function extractPlainTextUrls($, selector) {
+  const urls = [];
+  const seen = new Set();
+  const urlRe = /https?:\/\/[^\s"'<>]+/gi;
+  const walk = (node) => {
+    if (!node) return;
+    if (node.type === 'text') {
+      const data = node.data || '';
+      let m;
+      urlRe.lastIndex = 0;
+      while ((m = urlRe.exec(data)) !== null) {
+        const u = trimTrailingUrlPunct(m[0]);
+        if (u && !seen.has(u)) { seen.add(u); urls.push(u); }
+      }
+      return;
+    }
+    if (node.children) for (const child of node.children) walk(child);
+  };
+  $(selector).each((i, el) => {
+    for (const child of el.children || []) walk(child);
+  });
+  return urls;
+}
+
 function extractAllLinks($) {
   const results = [];
   const seen = new Set();
@@ -87,13 +135,24 @@ function extractAllLinks($) {
       results.push({ url: href, text });
     }
   });
+  // Fallback: some branch pages paste activity URLs as plain text with no <a>
+  // tags, which would otherwise yield zero links and an empty result.
+  const plainUrls = extractPlainTextUrls($, 'div.entry-content');
+  let plainAdded = 0;
+  for (const url of plainUrls) {
+    if (!seen.has(url)) {
+      seen.add(url);
+      results.push({ url, text: url });
+      plainAdded++;
+    }
+  }
   console.log(`[links] entry-content blocks: ${contentBlocks}, anchors in entry-content: ${allAnchorCount} (${liAnchorCount} inside <li>)`);
-  console.log(`[links] Extracted ${results.length} unique links from div.entry-content a`);
+  console.log(`[links] Extracted ${results.length} unique link(s) from div.entry-content (${plainAdded} from plain-text URLs)`);
   if (results.length === 0 && allAnchorCount > 0) {
     console.log(`[links] WARNING: ${allAnchorCount} anchor(s) found in entry-content but none had both href and text.`);
   }
   if (results.length === 0 && allAnchorCount === 0) {
-    console.log('[links] WARNING: entry-content contains no anchors at all - this branch page has no linked activities in its content.');
+    console.log('[links] WARNING: entry-content contains no anchors and no plain-text URLs - this branch page has no linked activities in its content.');
   }
   return results;
 }
@@ -476,15 +535,39 @@ function registerScraperRoutes(app) {
     const startTime = Date.now();
     // Fire-and-forget run log (never blocks/fails the response; helper catches its own errors)
     const logRun = (status, reason, activityCount, recordCount, sDate, eDate) => {
+      const elapsedSeconds = Math.round(((Date.now() - startTime) / 1000) * 10) / 10;
+      const finalStart = sDate !== undefined ? sDate : effStart;
+      const finalEnd = eDate !== undefined ? eDate : effEnd;
       db.logScrapeRun({
         branchUrl: url,
         status,
         reason,
-        elapsedSeconds: Math.round(((Date.now() - startTime) / 1000) * 10) / 10,
-        startDate: sDate !== undefined ? sDate : effStart,
-        endDate: eDate !== undefined ? eDate : effEnd,
+        elapsedSeconds,
+        startDate: finalStart,
+        endDate: finalEnd,
         activityCount: activityCount || 0,
         recordCount: recordCount || 0,
+      });
+      // Mirror into the unified usage/error log so Hour Compiler runs are easy to review.
+      db.logEvent({
+        level: status === 'success' ? 'info' : 'error',
+        category: 'hour-compiler',
+        message: status === 'success'
+          ? `Hour Compiler ok${reason ? `: ${reason}` : ''}`
+          : `Hour Compiler failed: ${reason || 'unknown error'}`,
+        method: 'POST',
+        path: '/api/scrape',
+        status: status === 'success' ? 200 : 500,
+        durationMs: Date.now() - startTime,
+        meta: {
+          branchUrl: url,
+          startDate: finalStart || null,
+          endDate: finalEnd || null,
+          activityCount: activityCount || 0,
+          recordCount: recordCount || 0,
+          elapsedSeconds,
+          reason: reason || null,
+        },
       });
     };
     const normStart = startDate ? normalizeDateStr(String(startDate).trim()) : null;
@@ -581,4 +664,4 @@ function registerScraperRoutes(app) {
   });
 }
 
-module.exports = { registerScraperRoutes };
+module.exports = { registerScraperRoutes, extractAllLinks, extractActivityLinks };

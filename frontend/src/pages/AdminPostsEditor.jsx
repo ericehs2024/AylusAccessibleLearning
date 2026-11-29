@@ -109,7 +109,7 @@ export default function AdminPostsEditor(){
   const canManage = isBranchOwner || isSuperAdmin
 
   if(!canManage){
-    return <div className="container" style={{padding:40}}><p>You must log in as admin of <strong>{id}</strong> or as super-admin to manage posts.</p><div style={{display:'flex', gap:10, marginTop:12}}><Link to="/login" className="btn">Branch Login</Link><Link to="/admin" className="btn btn-outline">Super-admin Login</Link></div></div>
+    return <div className="container" style={{padding:40}}><p>You must log in as admin of <strong>{id}</strong> or as super-admin to manage posts.</p><div style={{display:'flex', gap:10, marginTop:12}}><Link to="/login" className="btn">Branch Login</Link><Link to="/spadmin" className="btn btn-outline">Super-admin Login</Link></div></div>
   }
 
   const startEdit = (p)=>{

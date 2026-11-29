@@ -188,6 +188,69 @@ async function initDb() {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
   `);
 
+  await p.query(`
+    CREATE TABLE IF NOT EXISTS issue_reports (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      email VARCHAR(255),
+      branchUrl VARCHAR(1000) NOT NULL,
+      issue TEXT NOT NULL,
+      page VARCHAR(500),
+      branchId VARCHAR(64),
+      createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      INDEX idx_created (createdAt),
+      INDEX idx_branch (branchId)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+  `);
+
+  try { await p.query(`ALTER TABLE issue_reports ADD COLUMN email VARCHAR(255)`); } catch (e) { /* already exists */ }
+
+  await p.query(`
+    CREATE TABLE IF NOT EXISTS contact_messages (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      email VARCHAR(255) NOT NULL,
+      branchUrl VARCHAR(1000),
+      notes TEXT NOT NULL,
+      branchId VARCHAR(64),
+      createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      INDEX idx_created (createdAt)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+  `);
+
+  try { await p.query(`ALTER TABLE contact_messages ADD COLUMN branchUrl VARCHAR(1000)`); } catch (e) { /* already exists */ }
+
+  await p.query(`
+    CREATE TABLE IF NOT EXISTS submission_limits (
+      id BIGINT AUTO_INCREMENT PRIMARY KEY,
+      scope VARCHAR(16) NOT NULL,
+      value VARCHAR(191) NOT NULL,
+      day DATE NOT NULL,
+      hits INT NOT NULL DEFAULT 0,
+      UNIQUE KEY uniq_scope_value_day (scope, value, day),
+      INDEX idx_day (day)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+  `);
+
+  try { await p.query(`DELETE FROM submission_limits WHERE day < DATE_SUB(CURDATE(), INTERVAL 30 DAY)`); } catch (e) { /* ignore */ }
+
+  await p.query(`
+    CREATE TABLE IF NOT EXISTS app_logs (
+      id BIGINT AUTO_INCREMENT PRIMARY KEY,
+      level VARCHAR(16) NOT NULL DEFAULT 'info',
+      category VARCHAR(64) NOT NULL DEFAULT 'general',
+      message VARCHAR(1000),
+      meta JSON,
+      branchId VARCHAR(64),
+      method VARCHAR(10),
+      path VARCHAR(500),
+      status INT,
+      durationMs INT,
+      createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      INDEX idx_level_created (level, createdAt),
+      INDEX idx_category_created (category, createdAt),
+      INDEX idx_created (createdAt)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+  `);
+
   // Seed if empty
   const [rows] = await p.query('SELECT COUNT(*) as c FROM branches');
   if (rows[0].c === 0) {
@@ -748,13 +811,39 @@ async function logAnalyticsEvent({ eventType, branchId, path, meta }) {
   }
 }
 
-async function getDailyCounts(eventType, days = 30) {
-  days = Math.min(Math.max(1, parseInt(days, 10) || 30), 365);
+// Branch ids are encoded in the site path, e.g. /branch/lake-washington-wa/posts
+const BRANCH_ID_FROM_PATH = "SUBSTRING_INDEX(SUBSTRING_INDEX(e.path, '/branch/', -1), '/', 1)";
+
+function fmtDateOnly(d) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+// Accepts { from, to } (YYYY-MM-DD) or { days } and returns a validated inclusive range.
+function normalizeAnalyticsRange(opts = {}) {
+  const o = opts && typeof opts === 'object' ? opts : { days: opts };
+  const isDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s || '')) && !isNaN(new Date(`${s}T00:00:00`).getTime());
+  const today = new Date();
+  const days = Math.min(Math.max(1, parseInt(o.days, 10) || 30), 366);
+  let to = isDate(o.to) ? String(o.to) : fmtDateOnly(today);
+  let from = isDate(o.from) ? String(o.from) : fmtDateOnly(new Date(today.getTime() - (days - 1) * 86400000));
+  if (from > to) { const t = from; from = to; to = t; }
+  const fromD = new Date(`${from}T00:00:00`);
+  const toD = new Date(`${to}T00:00:00`);
+  if (Math.floor((toD - fromD) / 86400000) > 365) {
+    from = fmtDateOnly(new Date(toD.getTime() - 365 * 86400000));
+  }
+  return { from, to };
+}
+
+async function getDailyCountsInRange(eventType, from, to) {
   const [rows] = await getPool().query(
     `SELECT DATE(createdAt) AS day, COUNT(*) AS count FROM analytics_events
-     WHERE eventType = ? AND createdAt >= DATE_SUB(CURDATE(), INTERVAL ? DAY)
+     WHERE eventType = ? AND createdAt >= ? AND createdAt < DATE_ADD(?, INTERVAL 1 DAY)
      GROUP BY DATE(createdAt) ORDER BY day ASC`,
-    [eventType, days]
+    [eventType, from, to]
   );
   return rows.map(r => ({
     day: r.day instanceof Date ? r.day.toISOString().slice(0, 10) : String(r.day).slice(0, 10),
@@ -762,40 +851,243 @@ async function getDailyCounts(eventType, days = 30) {
   }));
 }
 
-async function getTopBranches(limit = 10, days = 30) {
-  limit = Math.min(Math.max(1, parseInt(limit, 10) || 10), 50);
-  days = Math.min(Math.max(1, parseInt(days, 10) || 30), 365);
+// Per-day pageviews broken down by branch (derived from path when the visitor is anonymous).
+async function getDailyBranchPageviews(from, to) {
   const [rows] = await getPool().query(
-    `SELECT e.branchId, b.name AS branchName, COUNT(*) AS count FROM analytics_events e
-     LEFT JOIN branches b ON b.id = e.branchId
-     WHERE e.branchId IS NOT NULL AND e.createdAt >= DATE_SUB(CURDATE(), INTERVAL ? DAY)
-     GROUP BY e.branchId, b.name ORDER BY count DESC LIMIT ${limit}`,
-    [days]
+    `SELECT DATE(e.createdAt) AS day,
+            COALESCE(e.branchId, ${BRANCH_ID_FROM_PATH}) AS branchId,
+            b.name AS branchName,
+            COUNT(*) AS count
+     FROM analytics_events e
+     INNER JOIN branches b ON b.id = COALESCE(e.branchId, ${BRANCH_ID_FROM_PATH})
+     WHERE e.eventType = 'pageview' AND e.path LIKE '/branch/%'
+       AND e.createdAt >= ? AND e.createdAt < DATE_ADD(?, INTERVAL 1 DAY)
+     GROUP BY DATE(e.createdAt), COALESCE(e.branchId, ${BRANCH_ID_FROM_PATH}), b.name
+     ORDER BY day ASC, count DESC`,
+    [from, to]
   );
-  return rows.map(r => ({ branchId: r.branchId, branchName: r.branchName || r.branchId, count: Number(r.count) }));
+  return rows
+    .filter(r => r.branchId && r.branchName)
+    .map(r => ({
+      day: r.day instanceof Date ? r.day.toISOString().slice(0, 10) : String(r.day).slice(0, 10),
+      branchId: r.branchId,
+      branchName: r.branchName,
+      count: Number(r.count),
+    }));
 }
 
-async function getTopPages(limit = 10, days = 30) {
+// Branch page visits in range: pageviews, last visit and the site URL for each branch.
+async function getBranchVisits(from, to, limit = 50) {
+  limit = Math.min(Math.max(1, parseInt(limit, 10) || 50), 200);
+  const [rows] = await getPool().query(
+    `SELECT COALESCE(e.branchId, ${BRANCH_ID_FROM_PATH}) AS branchId,
+            b.name AS branchName,
+            COUNT(*) AS pageviews,
+            MAX(e.createdAt) AS lastVisit
+     FROM analytics_events e
+     LEFT JOIN branches b ON b.id = COALESCE(e.branchId, ${BRANCH_ID_FROM_PATH})
+     WHERE e.eventType = 'pageview' AND e.path LIKE '/branch/%'
+       AND e.createdAt >= ? AND e.createdAt < DATE_ADD(?, INTERVAL 1 DAY)
+     GROUP BY COALESCE(e.branchId, ${BRANCH_ID_FROM_PATH}), b.name
+     ORDER BY pageviews DESC
+     LIMIT ${limit}`,
+    [from, to]
+  );
+  return rows
+    .filter(r => r.branchId)
+    .map(r => ({
+      branchId: r.branchId,
+      branchName: r.branchName || r.branchId,
+      branchUrl: `/branch/${r.branchId}`,
+      pageviews: Number(r.pageviews),
+      lastVisit: toISOStringOrNull(r.lastVisit),
+    }));
+}
+
+async function getTopPagesInRange(from, to, limit = 10) {
   limit = Math.min(Math.max(1, parseInt(limit, 10) || 10), 50);
-  days = Math.min(Math.max(1, parseInt(days, 10) || 30), 365);
   const [rows] = await getPool().query(
     `SELECT path, COUNT(*) AS count FROM analytics_events
-     WHERE eventType = 'pageview' AND createdAt >= DATE_SUB(CURDATE(), INTERVAL ? DAY)
+     WHERE eventType = 'pageview' AND createdAt >= ? AND createdAt < DATE_ADD(?, INTERVAL 1 DAY)
      GROUP BY path ORDER BY count DESC LIMIT ${limit}`,
-    [days]
+    [from, to]
   );
   return rows.map(r => ({ path: r.path || '(unknown)', count: Number(r.count) }));
 }
 
-async function getAnalyticsSummary(days = 30) {
-  const [dailyPageviews, dailyPasswordChanges, dailyAdminLogins, topBranches, topPages] = await Promise.all([
-    getDailyCounts('pageview', days),
-    getDailyCounts('branch_password_change', days),
-    getDailyCounts('admin_login', days),
-    getTopBranches(10, days),
-    getTopPages(10, days),
+async function getAnalyticsSummary(opts = {}) {
+  const { from, to } = normalizeAnalyticsRange(opts);
+  const [dailyPageviews, dailyPasswordChanges, dailyAdminLogins, dailyBranchPageviews, branchVisits, topPages] = await Promise.all([
+    getDailyCountsInRange('pageview', from, to),
+    getDailyCountsInRange('branch_password_change', from, to),
+    getDailyCountsInRange('admin_login', from, to),
+    getDailyBranchPageviews(from, to),
+    getBranchVisits(from, to),
+    getTopPagesInRange(from, to),
   ]);
-  return { days, dailyPageviews, dailyPasswordChanges, dailyAdminLogins, topBranches, topPages };
+  return { from, to, dailyPageviews, dailyPasswordChanges, dailyAdminLogins, dailyBranchPageviews, branchVisits, topPages };
+}
+
+// --- Issue reports (submitted from the Hour Compiler "Report Issue" form) ---
+async function createIssueReport({ email, branchUrl, issue, page, branchId }) {
+  const [res] = await getPool().query(
+    'INSERT INTO issue_reports (email, branchUrl, issue, page, branchId) VALUES (?,?,?,?,?)',
+    [
+      String(email || '').slice(0, 255),
+      String(branchUrl || '').slice(0, 1000),
+      String(issue || '').slice(0, 5000),
+      page ? String(page).slice(0, 500) : null,
+      branchId ? String(branchId).slice(0, 64) : null,
+    ]
+  );
+  return { id: res.insertId };
+}
+
+async function getIssueReports(limit = 100, offset = 0) {
+  limit = Math.min(Math.max(0, parseInt(limit, 10) || 0), 500);
+  offset = Math.max(0, parseInt(offset, 10) || 0);
+  const [rows] = await getPool().query(
+    `SELECT id, email, branchUrl, issue, page, branchId, createdAt
+     FROM issue_reports ORDER BY id DESC LIMIT ${limit} OFFSET ${offset}`
+  );
+  return rows.map(r => ({
+    id: r.id,
+    email: r.email || '',
+    branchUrl: r.branchUrl,
+    issue: r.issue,
+    page: r.page || '',
+    branchId: r.branchId || null,
+    createdAt: toISOStringOrNull(r.createdAt),
+  }));
+}
+
+// --- Contact messages (submitted from the public "Contact us" page) ---
+async function createContactMessage({ email, branchUrl, notes, branchId }) {
+  const [res] = await getPool().query(
+    'INSERT INTO contact_messages (email, branchUrl, notes, branchId) VALUES (?,?,?,?)',
+    [
+      String(email || '').trim().slice(0, 255),
+      String(branchUrl || '').trim().slice(0, 1000),
+      String(notes || '').trim().slice(0, 5000),
+      branchId ? String(branchId).slice(0, 64) : null,
+    ]
+  );
+  return { id: res.insertId };
+}
+
+async function getContactMessages(limit = 50, offset = 0) {
+  limit = Math.min(Math.max(0, parseInt(limit, 10) || 0), 200);
+  offset = Math.max(0, parseInt(offset, 10) || 0);
+  const [rows] = await getPool().query(
+    `SELECT id, email, branchUrl, notes, branchId, createdAt
+     FROM contact_messages ORDER BY id DESC LIMIT ${limit} OFFSET ${offset}`
+  );
+  return rows.map(r => ({
+    id: r.id,
+    email: r.email,
+    branchUrl: r.branchUrl || '',
+    notes: r.notes,
+    branchId: r.branchId || null,
+    createdAt: toISOStringOrNull(r.createdAt),
+  }));
+}
+
+// --- Daily submission limits (per IP and per branch) ---
+async function consumeSubmissionLimits(scopes, day, limit) {
+  const conn = await getPool().getConnection();
+  try {
+    await conn.beginTransaction();
+    for (const s of scopes) {
+      await conn.query(
+        'INSERT INTO submission_limits (scope, value, day, hits) VALUES (?,?,?,1) ON DUPLICATE KEY UPDATE hits = hits + 1',
+        [s.scope, s.value, day]
+      );
+    }
+    const rows = [];
+    for (const s of scopes) {
+      const [found] = await conn.query(
+        'SELECT hits FROM submission_limits WHERE scope=? AND value=? AND day=?',
+        [s.scope, s.value, day]
+      );
+      rows.push({ ...s, count: found[0] ? Number(found[0].hits) : 0 });
+    }
+    const blocked = rows.find(r => r.count > limit);
+    if (blocked) {
+      await conn.rollback();
+      return { allowed: false, blockedScope: blocked.scope };
+    }
+    await conn.commit();
+    return { allowed: true };
+  } catch (e) {
+    try { await conn.rollback(); } catch { /* ignore */ }
+    throw e;
+  } finally {
+    conn.release();
+  }
+}
+
+// --- General usage/error logs (site + Hour Compiler) ---
+function safeJsonParse(s) {
+  try { return JSON.parse(s); } catch { return s; }
+}
+
+async function logEvent({
+  level = 'info', category = 'general', message = '', meta = null,
+  branchId = null, method = null, path = null, status = null, durationMs = null,
+} = {}) {
+  try {
+    const lvl = ['info', 'warn', 'error'].includes(level) ? level : 'info';
+    await getPool().query(
+      'INSERT INTO app_logs (level, category, message, meta, branchId, method, path, status, durationMs) VALUES (?,?,?,?,?,?,?,?,?)',
+      [
+        lvl,
+        String(category || 'general').slice(0, 64),
+        message ? String(message).slice(0, 1000) : null,
+        meta ? JSON.stringify(meta).slice(0, 4000) : null,
+        branchId ? String(branchId).slice(0, 64) : null,
+        method ? String(method).slice(0, 10) : null,
+        path ? String(path).slice(0, 500) : null,
+        status != null && Number.isFinite(Number(status)) ? Number(status) : null,
+        durationMs != null && Number.isFinite(Number(durationMs)) ? Math.round(Number(durationMs)) : null,
+      ]
+    );
+  } catch (e) {
+    // logging must never break a user-facing response
+    console.error('[app-log] failed to write app_logs:', e.message);
+  }
+}
+
+async function getAppLogs({ level, category, q, limit = 100, offset = 0 } = {}) {
+  limit = Math.min(Math.max(0, parseInt(limit, 10) || 0), 500);
+  offset = Math.max(0, parseInt(offset, 10) || 0);
+  const where = [];
+  const vals = [];
+  if (level && level !== 'all') { where.push('level = ?'); vals.push(level); }
+  if (category && category !== 'all') { where.push('category = ?'); vals.push(category); }
+  if (q && String(q).trim()) {
+    const like = `%${String(q).trim()}%`;
+    where.push('(message LIKE ? OR path LIKE ? OR meta LIKE ?)');
+    vals.push(like, like, like);
+  }
+  const whereSql = where.length ? 'WHERE ' + where.join(' AND ') : '';
+  const [rows] = await getPool().query(
+    `SELECT id, level, category, message, meta, branchId, method, path, status, durationMs, createdAt
+     FROM app_logs ${whereSql} ORDER BY id DESC LIMIT ${limit} OFFSET ${offset}`,
+    vals
+  );
+  return rows.map(r => ({
+    id: r.id,
+    level: r.level,
+    category: r.category,
+    message: r.message || '',
+    meta: r.meta ? (typeof r.meta === 'string' ? safeJsonParse(r.meta) : r.meta) : null,
+    branchId: r.branchId || null,
+    method: r.method || null,
+    path: r.path || null,
+    status: r.status != null ? Number(r.status) : null,
+    durationMs: r.durationMs != null ? Number(r.durationMs) : null,
+    createdAt: toISOStringOrNull(r.createdAt),
+  }));
 }
 
 module.exports = {
@@ -837,6 +1129,13 @@ module.exports = {
   ANALYTICS_EVENT_TYPES,
   logAnalyticsEvent,
   getAnalyticsSummary,
+  createIssueReport,
+  getIssueReports,
+  createContactMessage,
+  getContactMessages,
+  consumeSubmissionLimits,
+  logEvent,
+  getAppLogs,
   parseVolunteersNeeded,
   parseVolunteerStatus,
 };

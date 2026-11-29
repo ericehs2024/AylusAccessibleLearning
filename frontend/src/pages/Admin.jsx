@@ -10,93 +10,133 @@ function toDayMap(rows) {
   return m
 }
 
-function lastNDays(n) {
+function fmtDate(d) {
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
+
+function daysDescending(from, to) {
   const out = []
-  const d = new Date()
-  for (let i = 0; i < n; i++) {
-    out.push(d.toISOString().slice(0, 10))
+  if (!from || !to) return out
+  const d = new Date(`${to}T00:00:00`)
+  const start = new Date(`${from}T00:00:00`)
+  let guard = 0
+  while (d >= start && guard++ < 400) {
+    out.push(fmtDate(d))
     d.setDate(d.getDate() - 1)
   }
   return out
 }
 
-function AnalyticsSummary({ data, days }) {
+function AnalyticsSummary({ data, from, to }) {
   const pvMap = toDayMap(data.dailyPageviews)
   const pwMap = toDayMap(data.dailyPasswordChanges)
   const adMap = toDayMap(data.dailyAdminLogins)
   const totalPv = (data.dailyPageviews || []).reduce((s, r) => s + r.count, 0)
   const totalPw = (data.dailyPasswordChanges || []).reduce((s, r) => s + r.count, 0)
   const totalAd = (data.dailyAdminLogins || []).reduce((s, r) => s + r.count, 0)
-  const recentDays = lastNDays(Math.min(days, 14))
+  const dayList = daysDescending(from, to)
+  const branchByDay = {}
+  for (const r of data.dailyBranchPageviews || []) {
+    (branchByDay[r.day] = branchByDay[r.day] || []).push(r)
+  }
   const card = { border: '1px solid #000', borderRadius: 4, padding: '10px 12px', textAlign: 'center', flex: '1 1 140px', background: '#fff' }
+  const cardLabel = { fontSize: 11, fontWeight: 800, textTransform: 'uppercase', letterSpacing: 0.6, color: '#555' }
   const th = { padding: '8px 6px', textAlign: 'left', borderBottom: '3px solid #000' }
   const td = { padding: '8px 6px', borderBottom: '1px solid #000' }
+  const linkStyle = { color: '#0b57d0', textDecoration: 'underline' }
   return (
     <div>
       <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 14 }}>
         <div style={card}>
-          <div style={{ fontSize: 11, fontWeight: 800, textTransform: 'uppercase', letterSpacing: 0.6, color: '#555' }}>Pageviews ({days}d)</div>
+          <div style={cardLabel}>Pageviews</div>
           <div style={{ fontSize: 24, fontWeight: 800 }}>{totalPv}</div>
         </div>
         <div style={card}>
-          <div style={{ fontSize: 11, fontWeight: 800, textTransform: 'uppercase', letterSpacing: 0.6, color: '#555' }}>Password changes ({days}d)</div>
+          <div style={cardLabel}>Password changes</div>
           <div style={{ fontSize: 24, fontWeight: 800 }}>{totalPw}</div>
         </div>
         <div style={card}>
-          <div style={{ fontSize: 11, fontWeight: 800, textTransform: 'uppercase', letterSpacing: 0.6, color: '#555' }}>Admin logins ({days}d)</div>
+          <div style={cardLabel}>Admin logins</div>
           <div style={{ fontSize: 24, fontWeight: 800 }}>{totalAd}</div>
         </div>
       </div>
 
-      <h4 style={{ fontSize: 13, margin: '0 0 8px' }}>Daily activity (last {recentDays.length} days)</h4>
-      <div style={{ overflowX: 'auto', marginBottom: 16 }}>
+      <h4 style={{ fontSize: 13, margin: '0 0 8px' }}>Daily activity ({from} → {to})</h4>
+      <div style={{ overflowX: 'auto', overflowY: 'auto', maxHeight: 420, marginBottom: 16 }}>
         <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
           <thead>
             <tr>
               <th style={th}>Day</th>
+              <th style={th}>Branches (pageviews)</th>
               <th style={{ ...th, textAlign: 'right' }}>Pageviews</th>
               <th style={{ ...th, textAlign: 'right' }}>Pw changes</th>
               <th style={{ ...th, textAlign: 'right' }}>Admin logins</th>
             </tr>
           </thead>
           <tbody>
-            {recentDays.map(day => (
-              <tr key={day}>
-                <td style={td}>{day}</td>
-                <td style={{ ...td, textAlign: 'right' }}>{pvMap[day] || 0}</td>
-                <td style={{ ...td, textAlign: 'right' }}>{pwMap[day] || 0}</td>
-                <td style={{ ...td, textAlign: 'right' }}>{adMap[day] || 0}</td>
-              </tr>
-            ))}
+            {dayList.map(day => {
+              const branches = branchByDay[day] || []
+              return (
+                <tr key={day}>
+                  <td style={{ ...td, whiteSpace: 'nowrap' }}>{day}</td>
+                  <td style={td}>
+                    {branches.length === 0 ? <span style={{ color: '#777' }}>—</span> : branches.map((b, i) => (
+                      <span key={b.branchId}>
+                        {i > 0 ? ', ' : ''}
+                        <a href={`/branch/${b.branchId}`} title={`${window.location.origin}/branch/${b.branchId}`} target="_blank" rel="noopener noreferrer" style={linkStyle}>{b.branchName}</a>
+                        <span style={{ color: '#555' }}> ({b.count})</span>
+                      </span>
+                    ))}
+                  </td>
+                  <td style={{ ...td, textAlign: 'right' }}>{pvMap[day] || 0}</td>
+                  <td style={{ ...td, textAlign: 'right' }}>{pwMap[day] || 0}</td>
+                  <td style={{ ...td, textAlign: 'right' }}>{adMap[day] || 0}</td>
+                </tr>
+              )
+            })}
+            {dayList.length === 0 && (
+              <tr><td style={td} colSpan={5}>Select a date range to see daily activity.</td></tr>
+            )}
           </tbody>
         </table>
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 16 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 16 }}>
         <div>
-          <h4 style={{ fontSize: 13, margin: '0 0 8px' }}>Most active branches ({days}d)</h4>
-          {(data.topBranches || []).length === 0 && <div style={{ fontSize: 12, color: '#555' }}>No branch activity yet.</div>}
-          {(data.topBranches || []).length > 0 && (
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
-              <thead>
-                <tr>
-                  <th style={th}>Branch</th>
-                  <th style={{ ...th, textAlign: 'right' }}>Events</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.topBranches.map(b => (
-                  <tr key={b.branchId}>
-                    <td style={td}>{b.branchName}</td>
-                    <td style={{ ...td, textAlign: 'right' }}>{b.count}</td>
+          <h4 style={{ fontSize: 13, margin: '0 0 8px' }}>Branch visits ({from} → {to})</h4>
+          {(data.branchVisits || []).length === 0 && <div style={{ fontSize: 12, color: '#555' }}>No branch page visits in this range.</div>}
+          {(data.branchVisits || []).length > 0 && (
+            <div style={{ overflowX: 'auto' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+                <thead>
+                  <tr>
+                    <th style={th}>Branch</th>
+                    <th style={th}>Branch URL</th>
+                    <th style={{ ...th, textAlign: 'right' }}>Pageviews</th>
+                    <th style={th}>Last visit</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {data.branchVisits.map(b => (
+                    <tr key={b.branchId}>
+                      <td style={td}>{b.branchName}</td>
+                      <td style={{ ...td, wordBreak: 'break-all' }}>
+                        <a href={b.branchUrl} target="_blank" rel="noopener noreferrer" style={linkStyle}>{`${window.location.origin}${b.branchUrl}`}</a>
+                      </td>
+                      <td style={{ ...td, textAlign: 'right' }}>{b.pageviews}</td>
+                      <td style={{ ...td, whiteSpace: 'nowrap' }}>{b.lastVisit ? new Date(b.lastVisit).toLocaleString() : '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
         </div>
         <div>
-          <h4 style={{ fontSize: 13, margin: '0 0 8px' }}>Most used pages ({days}d)</h4>
+          <h4 style={{ fontSize: 13, margin: '0 0 8px' }}>Most used pages ({from} → {to})</h4>
           {(data.topPages || []).length === 0 && <div style={{ fontSize: 12, color: '#555' }}>No pageviews yet.</div>}
           {(data.topPages || []).length > 0 && (
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
@@ -140,11 +180,25 @@ export default function Admin(){
   const [createOk, setCreateOk] = useState('')
   const [creating, setCreating] = useState(false)
 
-  // site analytics (last N days)
-  const [analyticsDays, setAnalyticsDays] = useState(30)
+  // site analytics (date range)
+  const [analyticsFrom, setAnalyticsFrom] = useState(() => fmtDate(new Date(Date.now() - 29 * 86400000)))
+  const [analyticsTo, setAnalyticsTo] = useState(() => fmtDate(new Date()))
   const [analytics, setAnalytics] = useState(null)
   const [analyticsLoading, setAnalyticsLoading] = useState(false)
   const [analyticsErr, setAnalyticsErr] = useState('')
+
+  // issue reports + contact messages + error logs
+  const [reports, setReports] = useState([])
+  const [reportsLoading, setReportsLoading] = useState(false)
+  const [reportsErr, setReportsErr] = useState('')
+  const [contacts, setContacts] = useState([])
+  const [contactsLoading, setContactsLoading] = useState(false)
+  const [contactsErr, setContactsErr] = useState('')
+  const [logs, setLogs] = useState([])
+  const [logsLoading, setLogsLoading] = useState(false)
+  const [logsErr, setLogsErr] = useState('')
+  const [logCategory, setLogCategory] = useState('all')
+  const [logQuery, setLogQuery] = useState('')
 
   // search existing branches
   const [branchQuery, setBranchQuery] = useState('')
@@ -173,11 +227,12 @@ export default function Admin(){
     if(adminToken) fetchBranches()
   }, [adminToken])
 
-  const fetchAnalytics = async (days) => {
+  const fetchAnalytics = async (from, to) => {
     setAnalyticsLoading(true)
     setAnalyticsErr('')
     try{
-      const res = await api.get(`/api/admin/analytics?days=${days}`)
+      const params = new URLSearchParams({ from, to })
+      const res = await api.get(`/api/admin/analytics?${params.toString()}`)
       setAnalytics(res.data)
     }catch(e){
       setAnalyticsErr(e.response?.data?.error || 'Failed to load analytics')
@@ -186,7 +241,76 @@ export default function Admin(){
   }
 
   useEffect(()=>{
-    if(adminToken) fetchAnalytics(analyticsDays)
+    if(adminToken) fetchAnalytics(analyticsFrom, analyticsTo)
+  }, [adminToken])
+
+  const changeAnalyticsFrom = (value) => {
+    if (!value) return
+    const to = value > analyticsTo ? value : analyticsTo
+    setAnalyticsFrom(value)
+    if (to !== analyticsTo) setAnalyticsTo(to)
+    fetchAnalytics(value, to)
+  }
+
+  const changeAnalyticsTo = (value) => {
+    if (!value) return
+    const from = value < analyticsFrom ? value : analyticsFrom
+    setAnalyticsTo(value)
+    if (from !== analyticsFrom) setAnalyticsFrom(from)
+    fetchAnalytics(from, value)
+  }
+
+  const applyAnalyticsPreset = (days) => {
+    const to = fmtDate(new Date())
+    const from = fmtDate(new Date(Date.now() - (days - 1) * 86400000))
+    setAnalyticsFrom(from)
+    setAnalyticsTo(to)
+    fetchAnalytics(from, to)
+  }
+
+  const fetchReports = async () => {
+    if(!adminToken) return
+    setReportsLoading(true); setReportsErr('')
+    try{
+      const res = await api.get('/api/admin/reports?limit=50')
+      setReports(res.data)
+    }catch(e){
+      setReportsErr(e.response?.data?.error || 'Failed to load reports')
+      console.error('[Admin] GET /api/admin/reports failed', e.response?.data || e.message)
+    }finally{ setReportsLoading(false)}
+  }
+
+  const fetchContacts = async () => {
+    if(!adminToken) return
+    setContactsLoading(true); setContactsErr('')
+    try{
+      const res = await api.get('/api/admin/contact?limit=50')
+      setContacts(res.data)
+    }catch(e){
+      setContactsErr(e.response?.data?.error || 'Failed to load contact messages')
+      console.error('[Admin] GET /api/admin/contact failed', e.response?.data || e.message)
+    }finally{ setContactsLoading(false)}
+  }
+
+  const fetchLogs = async (overrides = {}) => {
+    if(!adminToken) return
+    const category = overrides.category ?? logCategory
+    const q = overrides.q ?? logQuery
+    setLogsLoading(true); setLogsErr('')
+    try{
+      const params = new URLSearchParams({ limit: '100', level: 'error' })
+      if(category && category !== 'all') params.set('category', category)
+      if(q && q.trim()) params.set('q', q.trim())
+      const res = await api.get(`/api/admin/logs?${params.toString()}`)
+      setLogs(res.data)
+    }catch(e){
+      setLogsErr(e.response?.data?.error || 'Failed to load logs')
+      console.error('[Admin] GET /api/admin/logs failed', e.response?.data || e.message)
+    }finally{ setLogsLoading(false)}
+  }
+
+  useEffect(()=>{
+    if(adminToken){ fetchReports(); fetchContacts(); fetchLogs({ category: 'all', q: '' }) }
   }, [adminToken])
 
   const handleLogin = async (e)=>{
@@ -291,26 +415,169 @@ export default function Admin(){
       <div className="wire-card" style={{marginBottom:20}}>
         <div style={{display:'flex', justifyContent:'space-between', alignItems:'center', gap:10, flexWrap:'wrap', marginBottom:6}}>
           <h3 style={{fontFamily:'Arial, Helvetica, sans-serif', fontSize:14, fontWeight:800, margin:0}}>Site Analytics</h3>
-          <div style={{display:'flex', gap:6, alignItems:'center'}}>
-            <label className="label" htmlFor="analytics-days" style={{margin:0}}>Range</label>
-            <select
-              id="analytics-days"
-              className="select"
-              value={analyticsDays}
-              onChange={e=>{ const d = Number(e.target.value); setAnalyticsDays(d); fetchAnalytics(d) }}
-              style={{marginTop:0, width:'auto', padding:'6px 8px'}}
-            >
-              <option value={7}>Last 7 days</option>
-              <option value={30}>Last 30 days</option>
-              <option value={90}>Last 90 days</option>
-            </select>
+          <div style={{display:'flex', gap:8, alignItems:'flex-end', flexWrap:'wrap'}}>
+            <div>
+              <label className="label" htmlFor="analytics-from" style={{margin:0}}>From</label>
+              <input
+                id="analytics-from"
+                type="date"
+                className="input"
+                value={analyticsFrom}
+                max={analyticsTo}
+                onChange={e=>changeAnalyticsFrom(e.target.value)}
+                style={{marginTop:0, width:'auto', padding:'6px 8px'}}
+              />
+            </div>
+            <div>
+              <label className="label" htmlFor="analytics-to" style={{margin:0}}>To</label>
+              <input
+                id="analytics-to"
+                type="date"
+                className="input"
+                value={analyticsTo}
+                min={analyticsFrom}
+                onChange={e=>changeAnalyticsTo(e.target.value)}
+                style={{marginTop:0, width:'auto', padding:'6px 8px'}}
+              />
+            </div>
+            <div style={{display:'flex', gap:4}}>
+              <button type="button" className="btn btn-small btn-outline" onClick={()=>applyAnalyticsPreset(7)}>7d</button>
+              <button type="button" className="btn btn-small btn-outline" onClick={()=>applyAnalyticsPreset(30)}>30d</button>
+              <button type="button" className="btn btn-small btn-outline" onClick={()=>applyAnalyticsPreset(90)}>90d</button>
+            </div>
           </div>
         </div>
-        <p style={{fontSize:12, color:'#333', marginBottom:14}}>Daily pageviews, branch password changes, admin logins, most active branches and most used pages. Session replays and heatmaps live in the Microsoft Clarity dashboard.</p>
+        <p style={{fontSize:12, color:'#333', marginBottom:14}}>Daily pageviews, branch page visits with URLs, branch password changes, admin logins, and most used pages, scoped to the selected date range. Session replays and heatmaps live in the Microsoft Clarity dashboard.</p>
         {analyticsLoading && <div style={{fontSize:13, color:'#555'}}>Loading analytics...</div>}
         {analyticsErr && <div style={{background:'#fce8e6', color:'#b3261e', padding:10, fontSize:13, border:'3px solid #000', marginBottom:10}}>{analyticsErr}</div>}
         {analytics && !analyticsLoading && (
-          <AnalyticsSummary data={analytics} days={analyticsDays} />
+          <AnalyticsSummary data={analytics} from={analytics.from || analyticsFrom} to={analytics.to || analyticsTo} />
+        )}
+      </div>
+
+      <div className="wire-card" style={{marginBottom:20}}>
+        <div style={{display:'flex', justifyContent:'space-between', alignItems:'center', gap:10, flexWrap:'wrap', marginBottom:6}}>
+          <h3 style={{fontFamily:'Arial, Helvetica, sans-serif', fontSize:14, fontWeight:800, margin:0}}>Issue Reports ({reports.length})</h3>
+          <button type="button" className="btn btn-small btn-outline" onClick={fetchReports}>Refresh</button>
+        </div>
+        <p style={{fontSize:12, color:'#333', marginBottom:14}}>Issues submitted from the Hour Compiler "Report Issue" form (newest first, up to 50).</p>
+        {reportsLoading && <div style={{fontSize:13, color:'#555'}}>Loading reports...</div>}
+        {reportsErr && <div style={{background:'#fce8e6', color:'#b3261e', padding:10, fontSize:13, border:'3px solid #000', marginBottom:10}}>{reportsErr}</div>}
+        {!reportsLoading && !reportsErr && reports.length === 0 && <div style={{fontSize:13, color:'#555'}}>No issue reports yet.</div>}
+        {!reportsLoading && reports.length > 0 && (
+          <div style={{overflowX:'auto'}}>
+            <table style={{width:'100%', borderCollapse:'collapse', fontSize:12}}>
+              <thead>
+                <tr style={{textAlign:'left', borderBottom:'3px solid #000'}}>
+                  <th style={{padding:'8px 6px'}}>When</th>
+                  <th style={{padding:'8px 6px'}}>Email</th>
+                  <th style={{padding:'8px 6px'}}>Branch URL</th>
+                  <th style={{padding:'8px 6px'}}>Issue</th>
+                </tr>
+              </thead>
+              <tbody>
+                {reports.map(r => (
+                  <tr key={r.id} style={{borderBottom:'1px solid #000', verticalAlign:'top'}}>
+                    <td style={{padding:'8px 6px', whiteSpace:'nowrap'}}>{r.createdAt ? new Date(r.createdAt).toLocaleString() : '—'}</td>
+                    <td style={{padding:'8px 6px', wordBreak:'break-all', maxWidth:200}}>{r.email || '—'}</td>
+                    <td style={{padding:'8px 6px', wordBreak:'break-all', maxWidth:260}}>{r.branchUrl}</td>
+                    <td style={{padding:'8px 6px', whiteSpace:'pre-wrap'}}>{r.issue}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      <div className="wire-card" style={{marginBottom:20}}>
+        <div style={{display:'flex', justifyContent:'space-between', alignItems:'center', gap:10, flexWrap:'wrap', marginBottom:6}}>
+          <h3 style={{fontFamily:'Arial, Helvetica, sans-serif', fontSize:14, fontWeight:800, margin:0}}>Contact Messages ({contacts.length})</h3>
+          <button type="button" className="btn btn-small btn-outline" onClick={fetchContacts}>Refresh</button>
+        </div>
+        <p style={{fontSize:12, color:'#333', marginBottom:14}}>Messages submitted from the public "Contact us" page (newest first, up to 50).</p>
+        {contactsLoading && <div style={{fontSize:13, color:'#555'}}>Loading messages...</div>}
+        {contactsErr && <div style={{background:'#fce8e6', color:'#b3261e', padding:10, fontSize:13, border:'3px solid #000', marginBottom:10}}>{contactsErr}</div>}
+        {!contactsLoading && !contactsErr && contacts.length === 0 && <div style={{fontSize:13, color:'#555'}}>No contact messages yet.</div>}
+        {!contactsLoading && contacts.length > 0 && (
+          <div style={{overflowX:'auto'}}>
+            <table style={{width:'100%', borderCollapse:'collapse', fontSize:12}}>
+              <thead>
+                <tr style={{textAlign:'left', borderBottom:'3px solid #000'}}>
+                  <th style={{padding:'8px 6px'}}>When</th>
+                  <th style={{padding:'8px 6px'}}>Email</th>
+                  <th style={{padding:'8px 6px'}}>Branch URL</th>
+                  <th style={{padding:'8px 6px'}}>Notes</th>
+                </tr>
+              </thead>
+              <tbody>
+                {contacts.map(c => (
+                  <tr key={c.id} style={{borderBottom:'1px solid #000', verticalAlign:'top'}}>
+                    <td style={{padding:'8px 6px', whiteSpace:'nowrap'}}>{c.createdAt ? new Date(c.createdAt).toLocaleString() : '—'}</td>
+                    <td style={{padding:'8px 6px', wordBreak:'break-all'}}><a href={`mailto:${c.email}`}>{c.email}</a></td>
+                    <td style={{padding:'8px 6px', wordBreak:'break-all', maxWidth:260}}>{c.branchUrl || '—'}</td>
+                    <td style={{padding:'8px 6px', whiteSpace:'pre-wrap'}}>{c.notes}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      <div className="wire-card" style={{marginBottom:20}}>
+        <div style={{display:'flex', justifyContent:'space-between', alignItems:'center', gap:10, flexWrap:'wrap', marginBottom:6}}>
+          <h3 style={{fontFamily:'Arial, Helvetica, sans-serif', fontSize:14, fontWeight:800, margin:0}}>Error Logs</h3>
+          <button type="button" className="btn btn-small btn-outline" onClick={() => fetchLogs()}>Refresh</button>
+        </div>
+        <p style={{fontSize:12, color:'#333', marginBottom:10}}>Errors only: 4xx/5xx responses, timeouts/aborts, and Gemini/Hour Compiler failures (newest first, up to 100).</p>
+        <div style={{display:'flex', gap:8, flexWrap:'wrap', alignItems:'flex-end', marginBottom:12}}>
+          <div>
+            <label className="label" htmlFor="log-category" style={{margin:0}}>Category</label>
+            <select id="log-category" className="select" value={logCategory} onChange={e => { setLogCategory(e.target.value); fetchLogs({ category: e.target.value }) }} style={{marginTop:0, width:'auto', padding:'6px 8px'}}>
+              <option value="all">All</option>
+              <option value="http">http</option>
+              <option value="hour-compiler">hour-compiler</option>
+              <option value="report">report</option>
+              <option value="contact">contact</option>
+              <option value="general">general</option>
+            </select>
+          </div>
+          <div style={{flex:'1 1 220px', maxWidth:340}}>
+            <label className="label" htmlFor="log-query" style={{margin:0}}>Search</label>
+            <input id="log-query" className="input" placeholder="message, path, meta..." value={logQuery} onChange={e => setLogQuery(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); fetchLogs() } }} style={{marginTop:0}} />
+          </div>
+          <button type="button" className="btn btn-small btn-outline" onClick={() => fetchLogs()}>Search</button>
+        </div>
+        {logsLoading && <div style={{fontSize:13, color:'#555'}}>Loading logs...</div>}
+        {logsErr && <div style={{background:'#fce8e6', color:'#b3261e', padding:10, fontSize:13, border:'3px solid #000', marginBottom:10}}>{logsErr}</div>}
+        {!logsLoading && !logsErr && logs.length === 0 && <div style={{fontSize:13, color:'#555'}}>No error logs yet.</div>}
+        {!logsLoading && logs.length > 0 && (
+          <div style={{overflowX:'auto'}}>
+            <table style={{width:'100%', borderCollapse:'collapse', fontSize:12}}>
+              <thead>
+                <tr style={{textAlign:'left', borderBottom:'3px solid #000'}}>
+                  <th style={{padding:'8px 6px'}}>When</th>
+                  <th style={{padding:'8px 6px'}}>Category</th>
+                  <th style={{padding:'8px 6px'}}>Message</th>
+                  <th style={{padding:'8px 6px'}}>Detail</th>
+                </tr>
+              </thead>
+              <tbody>
+                {logs.map(l => (
+                  <tr key={l.id} style={{borderBottom:'1px solid #000', verticalAlign:'top'}}>
+                    <td style={{padding:'8px 6px', whiteSpace:'nowrap'}}>{l.createdAt ? new Date(l.createdAt).toLocaleString() : '—'}</td>
+                    <td style={{padding:'8px 6px'}}>{l.category}</td>
+                    <td style={{padding:'8px 6px', wordBreak:'break-word'}}>{l.message}</td>
+                    <td style={{padding:'8px 6px', maxWidth:320, wordBreak:'break-all', color:'#555'}}>
+                      {l.method ? `${l.method} ` : ''}{l.path || ''}{l.status ? ` → ${l.status}` : ''}{l.durationMs != null ? ` (${l.durationMs}ms)` : ''}
+                      {l.meta ? <div style={{marginTop:4}}>{JSON.stringify(l.meta)}</div> : null}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </div>
 

@@ -5,6 +5,7 @@ import Events from './pages/Events'
 import Volunteers from './pages/Volunteers'
 import Resources from './pages/Resources'
 import Guide from './pages/Guide'
+import Contact from './pages/Contact'
 import Platform from './pages/Platform'
 import Branches from './pages/Branches'
 import BranchHome from './pages/BranchHome'
@@ -58,6 +59,7 @@ function Navbar(){
         <Link to="/resources" className={`wire-nav-item ${isActiveStrict('/resources') ? 'active' : ''}`}>Resources</Link>
         <Link to="/platform" className={`wire-nav-item ${isHourCompilerActive ? 'active' : ''}`}>Hour Compiler</Link>
         <Link to="/guide" className={`wire-nav-item ${loc.pathname==='/guide' ? 'active' : ''}`}>Guide</Link>
+        <Link to="/contact" className={`wire-nav-item ${loc.pathname==='/contact' ? 'active' : ''}`}>Contact us</Link>
       </div>
     </nav>
   )
@@ -88,6 +90,7 @@ export default function App(){
           <Route path="/my-branch" element={<Navigate to="/branches" replace />} />
           <Route path="/resources" element={<Resources/>} />
           <Route path="/guide" element={<Guide/>} />
+          <Route path="/contact" element={<Contact/>} />
           <Route path="/platform" element={<Platform/>} />
           <Route path="/hour-compiler" element={<Platform/>} />
           <Route path="/hour-compiler/*" element={<Platform/>} />
@@ -101,7 +104,7 @@ export default function App(){
           <Route path="/login" element={<Login/>} />
           <Route path="/forgot-password" element={<ForgotPassword/>} />
           <Route path="/change-password" element={<ChangePassword/>} />
-          <Route path="/admin" element={<Admin/>} />
+          <Route path="/spadmin" element={<Admin/>} />
           <Route path="/branch/:id" element={<BranchHome/>} />
           <Route path="/branch/:id/posts" element={<BranchPosts/>} />
           <Route path="/branch/:id/admin/home" element={<AdminHomeEditor/>} />

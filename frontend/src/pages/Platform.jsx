@@ -21,9 +21,10 @@ function downloadCsv(content, filename) {
 }
 
 const FETCH_FAILED_MSG = 'Failed in fetching original activity posts. Please retry.'
+const TIMEOUT_MSG = 'Failed in fetching original activity posts. If you have a lot of activities, please retry with shorter time period, for example 3 months or monthly.'
 const AI_BUSY_MSG = 'AI is busy, please retry after 5 minutes.'
 
-// Never surface raw 500/504/axios internals to users — map to two friendly messages.
+// Never surface raw 500/504/axios internals to users — map to friendly messages.
 // Raw detail stays in the console (see console.error in handleSubmit).
 function friendlyScrapeError(e) {
   const data = e.response?.data || {}
@@ -35,7 +36,13 @@ function friendlyScrapeError(e) {
     return AI_BUSY_MSG
   }
   if (code === 'FETCH_FAILED') return FETCH_FAILED_MSG
-  if (code === 'AI_INPUT_TOO_LARGE') return e.response?.data?.error || FETCH_FAILED_MSG // actionable (narrow date range)
+  if (code === 'AI_INPUT_TOO_LARGE') {
+    // Server-side Gemini timeout: show the friendly, user-facing timeout message
+    if (/timed out/i.test(String(data.error || ''))) return TIMEOUT_MSG
+    return e.response?.data?.error || FETCH_FAILED_MSG // actionable (narrow date range)
+  }
+  // Browser/axios request timeout (no server response, e.g. the 5-minute request limit)
+  if (e.code === 'ECONNABORTED' || /timeout|timed out/i.test(e.message || '')) return TIMEOUT_MSG
   const status = e.response?.status
   const raw = `${e.response?.data?.error || ''} ${e.message || ''}`
   if (status === 429 || status === 503 || /429|503|rate limit|server busy|quota|too many|gemini/i.test(raw)) return AI_BUSY_MSG
@@ -114,6 +121,15 @@ export default function Platform() {
   const [selected, setSelected] = useState([]) // ordered selected volunteer names (for merge)
   const [mergeTick, setMergeTick] = useState(0) // bump to re-read merges from localStorage
 
+  // Report Issue form (branch URL prefilled from the current input)
+  const [showReport, setShowReport] = useState(false)
+  const [reportEmail, setReportEmail] = useState('')
+  const [reportUrl, setReportUrl] = useState('')
+  const [reportIssue, setReportIssue] = useState('')
+  const [reportSubmitting, setReportSubmitting] = useState(false)
+  const [reportMsg, setReportMsg] = useState('')
+  const [reportErr, setReportErr] = useState('')
+
   const addAlias = () => setAliases(a => [...a, { name: '', aliases: '' }])
   const removeAlias = (idx) => setAliases(a => a.filter((_, i) => i !== idx))
   const updateAlias = (idx, field, val) => setAliases(a => a.map((row, i) => i === idx ? { ...row, [field]: val } : row))
@@ -135,16 +151,46 @@ export default function Platform() {
     setErr(''); setData(null); setElapsedSeconds(null); setResultQuery(''); setSelected([])
   }
 
+  const openReport = () => {
+    setReportUrl(url.trim())
+    setReportErr(''); setReportMsg('')
+    setShowReport(true)
+  }
+  const closeReport = () => { setShowReport(false); setReportErr(''); setReportMsg('') }
+
+  const handleReportSubmit = async (e) => {
+    e.preventDefault()
+    setReportErr(''); setReportMsg('')
+    if (!reportEmail.trim() || !reportUrl.trim() || !reportIssue.trim()) {
+      setReportErr('Email, branch URL, and issue description are required.')
+      return
+    }
+    setReportSubmitting(true)
+    try {
+      const res = await api.post('/api/reports', {
+        email: reportEmail.trim(),
+        branchUrl: reportUrl.trim(),
+        issue: reportIssue.trim(),
+        page: '/platform',
+      })
+      setReportMsg(res.data?.message || 'Thanks! Your report was submitted.')
+      setReportEmail('')
+      setReportIssue('')
+    } catch (ex) {
+      console.error('[HourCompiler] report submit failed', ex.response?.data || ex.message)
+      setReportErr(ex.response?.data?.error || 'Failed to submit report. Please try again.')
+    } finally { setReportSubmitting(false) }
+  }
+
   const handleSubmit = async (e) => {
     e.preventDefault()
     setErr(''); setData(null); setElapsedSeconds(null)
     if (!url.trim()) { setErr('Branch URL is required (e.g. https://aylus.org/your-branch/)'); return }
     try { new URL(url.trim()) } catch { setErr('Invalid URL format. Use full https://aylus.org/... URL'); return }
-    if (startDate && endDate && startDate > endDate) { setErr('Start date cannot be after end date'); return }
-    if (startDate && endDate) {
-      const diff = (new Date(endDate) - new Date(startDate)) / (86400000)
-      if (diff > 365) { setErr('Date range cannot exceed 365 days'); return }
-    }
+    if (!startDate || !endDate) { setErr('Please select a start and end date range.'); return }
+    if (startDate > endDate) { setErr('Start date cannot be after end date'); return }
+    const diff = (new Date(endDate) - new Date(startDate)) / (86400000)
+    if (diff > 365) { setErr('Date range cannot exceed 365 days'); return }
     setLoading(true)
     const t0 = Date.now()
     try {
@@ -311,29 +357,57 @@ export default function Platform() {
 
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
         <div>
-          <h2 style={{ marginBottom: 6, fontFamily:"'Montserrat', sans-serif" }}>Aylus Hour Compiler</h2>
-          <p style={{ color: '#5f6368', fontSize: 14, maxWidth: 720, lineHeight: 1.6, fontFamily:"'Lato', sans-serif" }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+            <h2 style={{ marginBottom: 0, fontFamily:"'Montserrat', sans-serif" }}>Aylus Hour Compiler</h2>
+            <button type="button" className="btn btn-small btn-outline" onClick={openReport} style={{ padding: '6px 12px' }}>Report Issue</button>
+          </div>
+          <p style={{ color: '#5f6368', fontSize: 14, maxWidth: 720, lineHeight: 1.6, fontFamily:"'Lato', sans-serif", marginTop: 6 }}>
             Paste your branch link, choose a date range, and get a summary of volunteer hours you can download.
           </p>
         </div>
       </div>
 
+      {/* Report Issue form (branch URL prefilled if already entered) */}
+      {showReport && (
+        <form onSubmit={handleReportSubmit} className="wire-card" style={{ padding: 20, marginTop: 16 }} aria-label="Report an issue with the Hour Compiler">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <h3 style={{ margin: 0, fontFamily: "'Montserrat', sans-serif", fontSize: 15 }}>Report an Issue</h3>
+            <button type="button" className="btn btn-small btn-outline" onClick={closeReport} aria-label="Close report form">×</button>
+          </div>
+          <p style={{ fontSize: 12, color: '#5f6368', margin: '6px 0 12px' }}>Tell us what went wrong with the Hour Compiler. All fields are required. Up to 3 submissions per day.</p>
+          <label className="label" htmlFor="report-email">Email <span style={{ color: '#b3261e' }} aria-hidden="true">*</span></label>
+          <input id="report-email" type="email" className="input" placeholder="you@example.com" value={reportEmail} onChange={e => setReportEmail(e.target.value)} required aria-required="true" style={{ borderWidth: 2, borderColor: '#000' }} />
+          <label className="label" htmlFor="report-url" style={{ marginTop: 12, display: 'block' }}>Branch URL <span style={{ color: '#b3261e' }} aria-hidden="true">*</span></label>
+          <input id="report-url" className="input" placeholder="https://aylus.org/your-branch/" value={reportUrl} onChange={e => setReportUrl(e.target.value)} required aria-required="true" style={{ borderWidth: 2, borderColor: '#000' }} />
+          <label className="label" htmlFor="report-issue" style={{ marginTop: 12, display: 'block' }}>What went wrong? <span style={{ color: '#b3261e' }} aria-hidden="true">*</span></label>
+          <textarea id="report-issue" className="input" rows={4} placeholder="Describe the issue…" value={reportIssue} onChange={e => setReportIssue(e.target.value)} required aria-required="true" style={{ borderWidth: 2, borderColor: '#000', resize: 'vertical', minHeight: 90 }} />
+          {reportErr && <div style={{ background: '#fce8e6', color: '#b3261e', padding: 10, border: '2px solid #000', marginTop: 12, fontSize: 13 }}>{reportErr}</div>}
+          {reportMsg && <div role="status" style={{ background: '#e6f4ea', color: '#137333', padding: 10, border: '2px solid #000', marginTop: 12, fontSize: 13 }}>{reportMsg}</div>}
+          <div style={{ display: 'flex', gap: 10, marginTop: 14, flexWrap: 'wrap' }}>
+            <button type="submit" className="btn" disabled={reportSubmitting || !reportEmail.trim() || !reportUrl.trim() || !reportIssue.trim()}>
+              {reportSubmitting ? 'Submitting…' : 'Submit Report'}
+            </button>
+            <button type="button" className="btn btn-outline" onClick={closeReport} disabled={reportSubmitting}>Cancel</button>
+          </div>
+        </form>
+      )}
+
       {/* Form */}
-      <form onSubmit={handleSubmit} className="wire-card" style={{ padding: 20, marginTop: 16 }}>
+      <form onSubmit={handleSubmit} noValidate className="wire-card" style={{ padding: 20, marginTop: 16 }}>
         <label className="label" htmlFor="platform-url">Branch URL *</label>
         <input id="platform-url" className="input" placeholder="https://aylus.org/your-branch/" value={url} onChange={e => setUrl(e.target.value)} required aria-required="true" style={{ borderWidth: 2, borderColor: '#000' }} />
 
         <div className="date-range-grid" style={{ marginTop: 14 }}>
           <div>
-            <label className="label" htmlFor="platform-start">Start date (inclusive)</label>
-            <input id="platform-start" className="input" type="date" value={startDate} onChange={e => setStartDate(e.target.value)} />
+            <label className="label" htmlFor="platform-start">Start date (inclusive) <span style={{ color: '#b3261e' }} aria-hidden="true">*</span></label>
+            <input id="platform-start" className="input" type="date" value={startDate} onChange={e => setStartDate(e.target.value)} required aria-required="true" />
           </div>
           <div>
-            <label className="label" htmlFor="platform-end">End date (inclusive)</label>
-            <input id="platform-end" className="input" type="date" value={endDate} onChange={e => setEndDate(e.target.value)} />
+            <label className="label" htmlFor="platform-end">End date (inclusive) <span style={{ color: '#b3261e' }} aria-hidden="true">*</span></label>
+            <input id="platform-end" className="input" type="date" value={endDate} onChange={e => setEndDate(e.target.value)} required aria-required="true" />
           </div>
         </div>
-        <p style={{ fontSize: 11, color: '#6b6b6b', marginTop: 6 }}>Leave dates empty to include all time. Max range is one year.</p>
+        <p style={{ fontSize: 11, color: '#6b6b6b', marginTop: 6 }}>Max range is one year, suggest 3 months or monthly if many activities.</p>
 
         {/* Alias mapping */}
         <div style={{ marginTop: 16 }}>
@@ -380,7 +454,7 @@ export default function Platform() {
               </div>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px,1fr))', gap: 12, marginTop: 14 }}>
+            <div className="results-grid">
               <div className="wire-card" style={{ padding: 14, textAlign: 'center', marginBottom: 0 }}>
                 <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 0.8, color: '#555', fontFamily:"'Mont', 'Montserrat', sans-serif" }}>Records</div>
                 <div style={{ fontSize: 26, fontWeight: 800, color: '#000', fontFamily: "'Montserrat', sans-serif" }}>{data.length}</div>
@@ -395,7 +469,7 @@ export default function Platform() {
               </div>
               <div className="wire-card" style={{ padding: 14, textAlign: 'center', marginBottom: 0 }}>
                 <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 0.8, color: '#555' }}>Time Range</div>
-                <div style={{ fontSize: 15, fontWeight: 700, color: '#000', marginTop: 6 }}>{startDate || '—'} → {endDate || '—'}</div>
+                <div style={{ fontSize: 13, fontWeight: 700, color: '#000', marginTop: 6, lineHeight: 1.35, wordBreak: 'break-word' }}>{startDate || '—'} → {endDate || '—'}</div>
               </div>
             </div>
 

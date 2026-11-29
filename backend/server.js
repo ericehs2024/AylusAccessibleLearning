@@ -20,8 +20,65 @@ const JWT_SECRET = process.env.JWT_SECRET || 'aylus-dev-secret-please-change';
 const ADMIN_USERNAME = process.env.ADMIN_USERNAME || 'admin';
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'superadmin123';
 
+app.set('trust proxy', true);
 app.use(cors());
 app.use(express.json({ limit: '10mb' }));
+
+// --- usage/error logging: record every API request (skip noisy beacon/health) ---
+app.use((req, res, next) => {
+  const startedAt = Date.now();
+  const skipLog = () => !req.path.startsWith('/api')
+    || req.path === '/api/analytics/track'
+    || req.path === '/api/health'
+    || req.path === '/api/admin/logs';
+  const branchIdFromToken = () => {
+    const header = req.headers.authorization;
+    if (!header) return null;
+    try { return jwt.verify(header.split(' ')[1], JWT_SECRET).branchId || null; } catch { return null; }
+  };
+  let finished = false;
+  res.on('finish', () => {
+    finished = true;
+    try {
+      if (skipLog()) return;
+      const status = res.statusCode;
+      // 4xx (client/validation errors) and 5xx (server/Gemini errors) are logged as errors
+      const level = status >= 400 ? 'error' : 'info';
+      const queryKeys = req.query ? Object.keys(req.query) : [];
+      db.logEvent({
+        level,
+        category: 'http',
+        message: `${req.method} ${req.path} ${status}`,
+        branchId: branchIdFromToken(),
+        method: req.method,
+        path: req.path,
+        status,
+        durationMs: Date.now() - startedAt,
+        meta: queryKeys.length ? { query: req.query } : null,
+      });
+    } catch { /* logging must never affect the request */ }
+  });
+  // Client disconnected or timed out before a response was sent (e.g. the 5-minute scrape limit)
+  res.on('close', () => {
+    if (finished || res.writableEnded) return;
+    try {
+      if (skipLog()) return;
+      const queryKeys = req.query ? Object.keys(req.query) : [];
+      db.logEvent({
+        level: 'error',
+        category: 'http',
+        message: `${req.method} ${req.path} closed before response (timeout/abort)`,
+        branchId: branchIdFromToken(),
+        method: req.method,
+        path: req.path,
+        status: 499,
+        durationMs: Date.now() - startedAt,
+        meta: queryKeys.length ? { query: req.query } : null,
+      });
+    } catch { /* logging must never affect the request */ }
+  });
+  next();
+});
 
 // static for uploads — UPLOADS_PATH (prod: persistent dir outside app root), fallback to backend/uploads
 function resolveUploadDir() {
@@ -93,6 +150,17 @@ function auth(req, res, next) {
   }
 }
 
+function optionalBranchAuth(req, res, next) {
+  const header = req.headers.authorization;
+  if (header) {
+    try {
+      const payload = jwt.verify(header.split(' ')[1], JWT_SECRET);
+      if (payload.branchId) req.user = payload;
+    } catch (e) { /* invalid/expired token: treat as anonymous */ }
+  }
+  next();
+}
+
 function requireBranchOwner(req, res, next) {
   const { id } = req.params;
   if (req.user.branchId !== id && req.user.role !== 'super' && req.user.role !== 'admin') {
@@ -113,6 +181,58 @@ function adminAuth(req, res, next) {
   } catch (e) {
     return res.status(401).json({ error: 'Invalid token' });
   }
+}
+
+// --- daily submission limits (per branch, per IP) ---
+const DAILY_SUBMISSION_LIMIT = 3;
+let branchIdsCache = { at: 0, ids: [] };
+
+function utcDay() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function clientIp(req) {
+  const xff = req.headers['x-forwarded-for'];
+  let ip = xff ? String(xff).split(',')[0].trim() : (req.ip || (req.socket && req.socket.remoteAddress) || '');
+  if (ip.startsWith('::ffff:')) ip = ip.slice(7);
+  return ip || 'unknown';
+}
+
+async function getKnownBranchIds() {
+  const now = Date.now();
+  if (branchIdsCache.ids.length && now - branchIdsCache.at < 5 * 60 * 1000) return branchIdsCache.ids;
+  try {
+    const branches = await db.getBranches();
+    branchIdsCache = { at: now, ids: branches.map(b => String(b.id).toLowerCase()) };
+  } catch (e) { /* keep previous cache */ }
+  return branchIdsCache.ids;
+}
+
+async function resolveBranchFromUrl(url) {
+  let pathname = String(url || '').toLowerCase();
+  try { pathname = new URL(String(url)).pathname.toLowerCase(); } catch (e) { /* keep raw */ }
+  const ids = await getKnownBranchIds();
+  const segments = pathname.split('/').filter(Boolean);
+  for (const seg of segments) {
+    if (ids.includes(seg)) return seg;
+  }
+  const sorted = [...ids].sort((a, b) => b.length - a.length);
+  for (const id of sorted) {
+    if (id && pathname.includes(id)) return id;
+  }
+  return null;
+}
+
+async function enforceSubmissionLimit(req, res, branchId) {
+  const scopes = [{ scope: 'ip', value: clientIp(req) }];
+  if (branchId) scopes.push({ scope: 'branch', value: String(branchId) });
+  const result = await db.consumeSubmissionLimits(scopes, utcDay(), DAILY_SUBMISSION_LIMIT);
+  if (result.allowed) return true;
+  const error = result.blockedScope === 'branch'
+    ? `Daily limit reached for this branch (${DAILY_SUBMISSION_LIMIT} submissions per day). Please try again tomorrow.`
+    : `Daily limit reached (${DAILY_SUBMISSION_LIMIT} submissions per day per IP). Please try again tomorrow.`;
+  res.status(429).json({ error });
+  return false;
 }
 
 // --- routes ---
@@ -207,6 +327,153 @@ async function sendVerificationEmail(to, code) {
     console.error(`[EMAIL] Failed to send verification code to ${to}:`, e.message);
     // Don't expose code to client when SMTP is configured — throw so caller returns 500 with clear error
     throw new Error(`Failed to send email via ${SMTP_HOST}: ${e.message}`);
+  }
+}
+
+function escapeHtml(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+// Notify admins by email when an Hour Compiler issue report is submitted.
+// Failures are logged but never block or fail the user's submission.
+async function sendIssueReportEmail(report) {
+  const { SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, SMTP_FROM } = process.env;
+  const to = 'admin@handinhandwegrow.org';
+  const bcc = 'cubeandroid12@gmail.com';
+  if (!SMTP_HOST || !SMTP_USER || !SMTP_PASS) {
+    console.warn(`[REPORT EMAIL] SMTP not configured; issue report #${report.id} not emailed`);
+    db.logEvent({ level: 'warn', category: 'report', message: 'SMTP not configured; issue report email skipped', meta: { reportId: report.id } });
+    return;
+  }
+  try {
+    const nodemailer = require('nodemailer');
+    const port = Number(SMTP_PORT || 465);
+    const transporter = nodemailer.createTransport({
+      host: SMTP_HOST,
+      port,
+      secure: port === 465,
+      auth: { user: SMTP_USER, pass: SMTP_PASS },
+      tls: { rejectUnauthorized: false },
+      connectionTimeout: 10000,
+      greetingTimeout: 10000,
+      socketTimeout: 15000,
+    });
+    const submittedAt = report.createdAt || new Date().toISOString();
+    const subject = `[Aylus] Hour Compiler issue report #${report.id}`;
+    const text = [
+      'A new issue was reported from the Hour Compiler.',
+      '',
+      `Report ID: ${report.id}`,
+      `Submitted: ${submittedAt}`,
+      `Email: ${report.email || '(not provided)'}`,
+      `Branch URL: ${report.branchUrl}`,
+      `Branch ID: ${report.branchId || '(anonymous)'}`,
+      `Page: ${report.page || '(unknown)'}`,
+      '',
+      'Issue:',
+      report.issue,
+    ].join('\n');
+    const html = `<div style="font-family:Arial,sans-serif;line-height:1.6">
+      <p>A new issue was reported from the <b>Hour Compiler</b>.</p>
+      <table style="border-collapse:collapse">
+        <tr><td style="padding:2px 10px 2px 0;color:#555">Report ID</td><td>${escapeHtml(report.id)}</td></tr>
+        <tr><td style="padding:2px 10px 2px 0;color:#555">Submitted</td><td>${escapeHtml(submittedAt)}</td></tr>
+        <tr><td style="padding:2px 10px 2px 0;color:#555">Email</td><td>${escapeHtml(report.email || '(not provided)')}</td></tr>
+        <tr><td style="padding:2px 10px 2px 0;color:#555">Branch URL</td><td>${escapeHtml(report.branchUrl)}</td></tr>
+        <tr><td style="padding:2px 10px 2px 0;color:#555">Branch ID</td><td>${escapeHtml(report.branchId || '(anonymous)')}</td></tr>
+        <tr><td style="padding:2px 10px 2px 0;color:#555">Page</td><td>${escapeHtml(report.page || '(unknown)')}</td></tr>
+      </table>
+      <p style="color:#555;margin-bottom:4px">Issue:</p>
+      <pre style="white-space:pre-wrap;font-family:Arial,sans-serif;background:#f6f6f6;padding:10px;border:1px solid #ddd;border-radius:6px">${escapeHtml(report.issue)}</pre>
+      <p style="color:#5f6368;font-size:12px">Aylus Accessible Learning</p>
+    </div>`;
+    const info = await transporter.sendMail({
+      from: SMTP_FROM || SMTP_USER,
+      to,
+      bcc,
+      replyTo: report.email || undefined,
+      subject,
+      text,
+      html,
+    });
+    console.log(`[REPORT EMAIL] report #${report.id} sent to ${to} (bcc ${bcc}) messageId: ${info.messageId}`);
+    db.logEvent({ level: 'info', category: 'report', message: 'Issue report email sent', meta: { reportId: report.id, to, bcc } });
+  } catch (e) {
+    console.error(`[REPORT EMAIL] failed to send report #${report.id}:`, e.message);
+    db.logEvent({ level: 'error', category: 'report', message: 'Failed to send issue report email', meta: { reportId: report.id, error: e.message } });
+  }
+}
+
+// Notify admins by email when someone submits the public "Contact us" form.
+// Failures are logged but never block or fail the user's submission.
+async function sendContactEmail(message) {
+  const { SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, SMTP_FROM } = process.env;
+  const to = 'admin@handinhandwegrow.org';
+  const bcc = 'cubeandroid12@gmail.com';
+  const subject = 'Contact accessible learning - aylus';
+  if (!SMTP_HOST || !SMTP_USER || !SMTP_PASS) {
+    console.warn(`[CONTACT EMAIL] SMTP not configured; contact message #${message.id} not emailed`);
+    db.logEvent({ level: 'warn', category: 'contact', message: 'SMTP not configured; contact email skipped', meta: { contactId: message.id } });
+    return;
+  }
+  try {
+    const nodemailer = require('nodemailer');
+    const port = Number(SMTP_PORT || 465);
+    const transporter = nodemailer.createTransport({
+      host: SMTP_HOST,
+      port,
+      secure: port === 465,
+      auth: { user: SMTP_USER, pass: SMTP_PASS },
+      tls: { rejectUnauthorized: false },
+      connectionTimeout: 10000,
+      greetingTimeout: 10000,
+      socketTimeout: 15000,
+    });
+    const submittedAt = message.createdAt || new Date().toISOString();
+    const text = [
+      'A new message was submitted from the Contact us page.',
+      '',
+      `Message ID: ${message.id}`,
+      `Submitted: ${submittedAt}`,
+      `Email: ${message.email}`,
+      `Branch URL: ${message.branchUrl || '(not provided)'}`,
+      `Branch ID: ${message.branchId || '(anonymous)'}`,
+      '',
+      'Notes:',
+      message.notes,
+    ].join('\n');
+    const html = `<div style="font-family:Arial,sans-serif;line-height:1.6">
+      <p>A new message was submitted from the <b>Contact us</b> page.</p>
+      <table style="border-collapse:collapse">
+        <tr><td style="padding:2px 10px 2px 0;color:#555">Message ID</td><td>${escapeHtml(message.id)}</td></tr>
+        <tr><td style="padding:2px 10px 2px 0;color:#555">Submitted</td><td>${escapeHtml(submittedAt)}</td></tr>
+        <tr><td style="padding:2px 10px 2px 0;color:#555">Email</td><td>${escapeHtml(message.email)}</td></tr>
+        <tr><td style="padding:2px 10px 2px 0;color:#555">Branch URL</td><td>${escapeHtml(message.branchUrl || '(not provided)')}</td></tr>
+        <tr><td style="padding:2px 10px 2px 0;color:#555">Branch ID</td><td>${escapeHtml(message.branchId || '(anonymous)')}</td></tr>
+      </table>
+      <p style="color:#555;margin-bottom:4px">Notes:</p>
+      <pre style="white-space:pre-wrap;font-family:Arial,sans-serif;background:#f6f6f6;padding:10px;border:1px solid #ddd;border-radius:6px">${escapeHtml(message.notes)}</pre>
+      <p style="color:#5f6368;font-size:12px">Aylus Accessible Learning</p>
+    </div>`;
+    const info = await transporter.sendMail({
+      from: SMTP_FROM || SMTP_USER,
+      to,
+      bcc,
+      replyTo: message.email,
+      subject,
+      text,
+      html,
+    });
+    console.log(`[CONTACT EMAIL] message #${message.id} sent to ${to} (bcc ${bcc}) messageId: ${info.messageId}`);
+    db.logEvent({ level: 'info', category: 'contact', message: 'Contact email sent', meta: { contactId: message.id, to, bcc } });
+  } catch (e) {
+    console.error(`[CONTACT EMAIL] failed to send message #${message.id}:`, e.message);
+    db.logEvent({ level: 'error', category: 'contact', message: 'Failed to send contact email', meta: { contactId: message.id, error: e.message } });
   }
 }
 
@@ -717,7 +984,130 @@ app.post('/api/analytics/track', async (req, res) => {
 // admin logins, most active branches, most used pages
 app.get('/api/admin/analytics', adminAuth, async (req, res) => {
   try {
-    res.json(await db.getAnalyticsSummary(req.query.days || 30));
+    res.json(await db.getAnalyticsSummary({ from: req.query.from, to: req.query.to, days: req.query.days }));
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: 'DB error' });
+  }
+});
+
+// --- public issue reports (Hour Compiler "Report Issue" form, rate-limited) ---
+// POST /api/reports { email, branchUrl, issue, page? } -> { ok, id, message }
+app.post('/api/reports', optionalBranchAuth, async (req, res) => {
+  try {
+    const { email, branchUrl, issue, page } = req.body || {};
+    const cleanEmail = String(email || '').trim().slice(0, 255);
+    if (!cleanEmail) return res.status(400).json({ error: 'Email is required' });
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) return res.status(400).json({ error: 'Please enter a valid email address' });
+    if (!branchUrl || !String(branchUrl).trim()) return res.status(400).json({ error: 'Branch URL is required' });
+    if (!issue || !String(issue).trim()) return res.status(400).json({ error: 'Issue description is required' });
+    const urlBranchId = await resolveBranchFromUrl(branchUrl);
+    const resolvedBranchId = urlBranchId || (req.user && req.user.branchId) || null;
+    if (!(await enforceSubmissionLimit(req, res, resolvedBranchId))) return;
+    const cleanUrl = String(branchUrl).trim().slice(0, 1000);
+    const cleanIssue = String(issue).trim().slice(0, 5000);
+    const report = await db.createIssueReport({
+      email: cleanEmail,
+      branchUrl: cleanUrl,
+      issue: cleanIssue,
+      page: page ? String(page).slice(0, 500) : null,
+      branchId: resolvedBranchId,
+    });
+    db.logEvent({
+      level: 'info',
+      category: 'report',
+      message: 'Issue report submitted',
+      branchId: resolvedBranchId,
+      meta: { reportId: report.id, email: cleanEmail, branchUrl: cleanUrl },
+    });
+    // Fire-and-forget admin notification (never blocks the acknowledgement)
+    sendIssueReportEmail({
+      id: report.id,
+      email: cleanEmail,
+      branchUrl: cleanUrl,
+      issue: cleanIssue,
+      page: page ? String(page).slice(0, 500) : null,
+      branchId: resolvedBranchId,
+      createdAt: new Date().toISOString(),
+    });
+    res.status(201).json({ ok: true, id: report.id, message: 'Thanks! Your report was submitted.' });
+  } catch (e) {
+    console.error(e);
+    db.logEvent({ level: 'error', category: 'report', message: 'Failed to save issue report', meta: { error: e.message } });
+    res.status(500).json({ error: 'Failed to submit report. Please try again.' });
+  }
+});
+
+// Issue reports for the admin panel (newest first)
+app.get('/api/admin/reports', adminAuth, async (req, res) => {
+  try {
+    res.json(await db.getIssueReports(req.query.limit || 100, req.query.offset || 0));
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: 'DB error' });
+  }
+});
+
+// --- public contact form (Contact us page, rate-limited) ---
+// POST /api/contact { email, branchUrl, notes } -> { ok, id, message }
+app.post('/api/contact', optionalBranchAuth, async (req, res) => {
+  try {
+    const { email, branchUrl, notes } = req.body || {};
+    const cleanEmail = String(email || '').trim().slice(0, 255);
+    const cleanBranchUrl = String(branchUrl || '').trim().slice(0, 1000);
+    const cleanNotes = String(notes || '').trim().slice(0, 5000);
+    if (!cleanEmail) return res.status(400).json({ error: 'Email is required' });
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) return res.status(400).json({ error: 'Please enter a valid email address' });
+    if (!cleanBranchUrl) return res.status(400).json({ error: 'Branch URL is required' });
+    if (!cleanNotes) return res.status(400).json({ error: 'Notes are required' });
+    const urlBranchId = await resolveBranchFromUrl(cleanBranchUrl);
+    const resolvedBranchId = urlBranchId || (req.user && req.user.branchId) || null;
+    if (!(await enforceSubmissionLimit(req, res, resolvedBranchId))) return;
+    const message = await db.createContactMessage({ email: cleanEmail, branchUrl: cleanBranchUrl, notes: cleanNotes, branchId: resolvedBranchId });
+    db.logEvent({
+      level: 'info',
+      category: 'contact',
+      message: 'Contact message submitted',
+      branchId: resolvedBranchId,
+      meta: { contactId: message.id, email: cleanEmail, branchUrl: cleanBranchUrl },
+    });
+    // Fire-and-forget admin notification (never blocks the acknowledgement)
+    sendContactEmail({
+      id: message.id,
+      email: cleanEmail,
+      branchUrl: cleanBranchUrl,
+      notes: cleanNotes,
+      branchId: resolvedBranchId,
+      createdAt: new Date().toISOString(),
+    });
+    res.status(201).json({ ok: true, id: message.id, message: 'Thanks! We received your message.' });
+  } catch (e) {
+    console.error(e);
+    db.logEvent({ level: 'error', category: 'contact', message: 'Failed to save contact message', meta: { error: e.message } });
+    res.status(500).json({ error: 'Failed to send message. Please try again.' });
+  }
+});
+
+// Contact messages for the admin panel (newest first)
+app.get('/api/admin/contact', adminAuth, async (req, res) => {
+  try {
+    res.json(await db.getContactMessages(req.query.limit || 50, req.query.offset || 0));
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: 'DB error' });
+  }
+});
+
+// Usage/error logs for the admin panel (filter by level, category, free text)
+app.get('/api/admin/logs', adminAuth, async (req, res) => {
+  try {
+    res.json(await db.getAppLogs({
+      level: req.query.level,
+      category: req.query.category,
+      q: req.query.q,
+      limit: req.query.limit || 100,
+      offset: req.query.offset || 0,
+    }));
   } catch (e) {
     console.error(e);
     res.status(500).json({ error: 'DB error' });
@@ -797,10 +1187,14 @@ app.get('/api/health', async (req,res)=> {
 // multer/global upload error handler — all files capped at 10MB
 app.use((err, req, res, next) => {
   if (err instanceof multer.MulterError) {
+    db.logEvent({ level: 'warn', category: 'http', message: `Upload error: ${err.code}`, method: req.method, path: req.path, status: 400, meta: { error: err.message } });
     if (err.code === 'LIMIT_FILE_SIZE') return res.status(400).json({ error: 'File too large (max 10MB). Files larger than 10MB, please add as links in the description.' });
     return res.status(400).json({ error: err.message });
   }
-  if (err) return res.status(400).json({ error: err.message || 'Upload error' });
+  if (err) {
+    db.logEvent({ level: 'error', category: 'http', message: `Unhandled error: ${err.message}`, method: req.method, path: req.path, status: 400, meta: { error: err.message } });
+    return res.status(400).json({ error: err.message || 'Upload error' });
+  }
   next();
 });
 
