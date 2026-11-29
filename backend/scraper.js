@@ -588,7 +588,7 @@ function registerScraperRoutes(app) {
     try {
       console.log('[timing] Fetching main page...');
       const mainHtml = await fetchHtml(url);
-      if (!mainHtml) { logRun('failure', 'FETCH_FAILED: branch page fetch returned empty', 0, 0); return res.status(502).json({ error: 'Failed in fetching original activity posts. Please retry.', code: 'FETCH_FAILED' }); }
+      if (!mainHtml) { logRun('failure', 'FETCH_FAILED: branch page fetch returned empty', 0, 0); return res.status(502).json({ error: 'Failed to fetch activity posts. Please retry with a shorter range (3 months or monthly recommended for high activity).', code: 'FETCH_FAILED' }); }
       const $ = cheerio.load(mainHtml);
       const allLinks = extractAllLinks($);
       console.log(`[timing] Main page fetched: ${Date.now() - startTime}ms`);
@@ -653,7 +653,7 @@ function registerScraperRoutes(app) {
       }
       // All other scraping failures -> friendly fetch message (raw detail stays in server console only)
       logRun('failure', `FETCH_FAILED: ${msg}`);
-      return res.status(500).json({ error: 'Failed in fetching original activity posts. Please retry.', code: 'FETCH_FAILED' });
+      return res.status(500).json({ error: 'Failed to fetch activity posts. Please retry with a shorter range (3 months or monthly recommended for high activity).', code: 'FETCH_FAILED' });
     }
   });
 

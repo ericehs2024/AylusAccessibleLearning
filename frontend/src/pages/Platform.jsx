@@ -20,8 +20,7 @@ function downloadCsv(content, filename) {
   setTimeout(() => { document.body.removeChild(a); URL.revokeObjectURL(url) }, 200)
 }
 
-const FETCH_FAILED_MSG = 'Failed in fetching original activity posts. Please retry.'
-const TIMEOUT_MSG = 'Failed in fetching original activity posts. If you have a lot of activities, please retry with shorter time period, for example 3 months or monthly.'
+const FETCH_FAILED_MSG = 'Failed to fetch activity posts. Please retry with a shorter range (3 months or monthly recommended for high activity).'
 const AI_BUSY_MSG = 'AI is busy, please retry after 5 minutes.'
 
 // Never surface raw 500/504/axios internals to users — map to friendly messages.
@@ -36,13 +35,9 @@ function friendlyScrapeError(e) {
     return AI_BUSY_MSG
   }
   if (code === 'FETCH_FAILED') return FETCH_FAILED_MSG
-  if (code === 'AI_INPUT_TOO_LARGE') {
-    // Server-side Gemini timeout: show the friendly, user-facing timeout message
-    if (/timed out/i.test(String(data.error || ''))) return TIMEOUT_MSG
-    return e.response?.data?.error || FETCH_FAILED_MSG // actionable (narrow date range)
-  }
+  if (code === 'AI_INPUT_TOO_LARGE') return FETCH_FAILED_MSG
   // Browser/axios request timeout (no server response, e.g. the 5-minute request limit)
-  if (e.code === 'ECONNABORTED' || /timeout|timed out/i.test(e.message || '')) return TIMEOUT_MSG
+  if (e.code === 'ECONNABORTED' || /timeout|timed out/i.test(e.message || '')) return FETCH_FAILED_MSG
   const status = e.response?.status
   const raw = `${e.response?.data?.error || ''} ${e.message || ''}`
   if (status === 429 || status === 503 || /429|503|rate limit|server busy|quota|too many|gemini/i.test(raw)) return AI_BUSY_MSG
@@ -407,7 +402,7 @@ export default function Platform() {
             <input id="platform-end" className="input" type="date" value={endDate} onChange={e => setEndDate(e.target.value)} required aria-required="true" />
           </div>
         </div>
-        <p style={{ fontSize: 11, color: '#6b6b6b', marginTop: 6 }}>Max range is one year, suggest 3 months or monthly if many activities.</p>
+        <p style={{ fontSize: 11, color: '#6b6b6b', marginTop: 6 }}><strong>Max range is 1 year; 3 months or monthly is recommended for high activity.</strong></p>
 
         {/* Alias mapping */}
         <div style={{ marginTop: 16 }}>
