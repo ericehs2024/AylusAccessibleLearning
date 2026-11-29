@@ -116,6 +116,9 @@ export default function Platform() {
   const [selected, setSelected] = useState([]) // ordered selected volunteer names (for merge)
   const [mergeTick, setMergeTick] = useState(0) // bump to re-read merges from localStorage
 
+  // Inline demo video overlay
+  const [showDemo, setShowDemo] = useState(false)
+
   // Report Issue form (branch URL prefilled from the current input)
   const [showReport, setShowReport] = useState(false)
   const [reportEmail, setReportEmail] = useState('')
@@ -140,6 +143,19 @@ export default function Platform() {
     if (qStart !== null) setStartDate(qStart)
     if (qEnd !== null) setEndDate(qEnd)
   }, [searchParams])
+
+  // Demo overlay: close on Escape, lock background scroll while open
+  useEffect(() => {
+    if (!showDemo) return
+    const onKey = (e) => { if (e.key === 'Escape') setShowDemo(false) }
+    document.addEventListener('keydown', onKey)
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => {
+      document.removeEventListener('keydown', onKey)
+      document.body.style.overflow = prevOverflow
+    }
+  }, [showDemo])
 
   const handleClear = () => {
     setUrl(''); setStartDate(''); setEndDate(''); setAliases([{ name: '', aliases: '' }])
@@ -350,16 +366,50 @@ export default function Platform() {
         </div>
       )}
 
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
-        <div>
+      {/* Demo video overlay (iframe unmounts on close, stopping playback) */}
+      {showDemo && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Aylus Hour Compiler demo video"
+          onClick={() => setShowDemo(false)}
+          style={{ position:'fixed', inset:0, background:'rgba(17,17,17,0.8)', zIndex:10000, display:'flex', alignItems:'center', justifyContent:'center', padding:20 }}
+        >
+          <div onClick={e => e.stopPropagation()} style={{ position:'relative', width:'100%', maxWidth:900 }}>
+            <button
+              type="button"
+              onClick={() => setShowDemo(false)}
+              aria-label="Close demo video"
+              style={{ position:'absolute', top:-44, right:0, background:'#fff', border:'2px solid #111', borderRadius:4, width:36, height:36, fontSize:22, lineHeight:1, cursor:'pointer', fontWeight:700, color:'#111' }}
+            >×</button>
+            <div style={{ position:'relative', paddingTop:'56.25%', background:'#000', border:'2px solid #111', borderRadius:6, overflow:'hidden' }}>
+              <iframe
+                src="https://www.youtube.com/embed/fUTLNk8FiTw?autoplay=1&rel=0"
+                title="Aylus Hour Compiler demo"
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                allowFullScreen
+                style={{ position:'absolute', top:0, left:0, width:'100%', height:'100%', border:0 }}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
+        <div style={{ minWidth: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
             <h2 style={{ marginBottom: 0, fontFamily:"'Montserrat', sans-serif" }}>Aylus Hour Compiler</h2>
+            <button
+              type="button"
+              onClick={() => setShowDemo(true)}
+              style={{ background:'none', border:'none', padding:0, color:'#b3261e', fontFamily:"'Lato', sans-serif", fontSize:14, textDecoration:'underline', cursor:'pointer' }}
+            >Watch demo</button>
           </div>
           <p style={{ color: '#5f6368', fontSize: 14, maxWidth: 720, lineHeight: 1.6, fontFamily:"'Lato', sans-serif", marginTop: 6 }}>
             Paste your branch link, choose a date range, and get a summary of volunteer hours you can download.
           </p>
         </div>
-        <button type="button" className="btn btn-small btn-outline" onClick={openReport} style={{ padding: '6px 12px', marginLeft: 'auto', whiteSpace: 'nowrap' }}>Report an Issue</button>
+        <button type="button" className="btn btn-small btn-outline" onClick={openReport} style={{ padding: '6px 12px', whiteSpace: 'nowrap', flexShrink: 0, alignSelf: 'flex-start' }}>Report an Issue</button>
       </div>
 
       {/* Report Issue form (branch URL prefilled if already entered) */}

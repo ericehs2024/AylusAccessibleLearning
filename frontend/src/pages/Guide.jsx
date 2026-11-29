@@ -1,4 +1,4 @@
-import React from 'react'
+import React, { useState, useEffect } from 'react'
 import { Link } from 'react-router-dom'
 
 const tabs = [
@@ -20,10 +20,60 @@ const steps = [
 ]
 
 export default function Guide(){
+  const [showDemo, setShowDemo] = useState(false)
+
+  useEffect(() => {
+    if (!showDemo) return
+    const onKey = (e) => { if (e.key === 'Escape') setShowDemo(false) }
+    document.addEventListener('keydown', onKey)
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => {
+      document.removeEventListener('keydown', onKey)
+      document.body.style.overflow = prevOverflow
+    }
+  }, [showDemo])
+
   return (
     <div className="container" style={{padding:'28px 20px 40px', maxWidth:900}}>
+      {/* Demo video overlay (iframe unmounts on close, stopping playback) */}
+      {showDemo && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Aylus Hour Compiler demo video"
+          onClick={() => setShowDemo(false)}
+          style={{ position:'fixed', inset:0, background:'rgba(17,17,17,0.8)', zIndex:10000, display:'flex', alignItems:'center', justifyContent:'center', padding:20 }}
+        >
+          <div onClick={e => e.stopPropagation()} style={{ position:'relative', width:'100%', maxWidth:900 }}>
+            <button
+              type="button"
+              onClick={() => setShowDemo(false)}
+              aria-label="Close demo video"
+              style={{ position:'absolute', top:-44, right:0, background:'#fff', border:'2px solid #111', borderRadius:4, width:36, height:36, fontSize:22, lineHeight:1, cursor:'pointer', fontWeight:700, color:'#111' }}
+            >×</button>
+            <div style={{ position:'relative', paddingTop:'56.25%', background:'#000', border:'2px solid #111', borderRadius:6, overflow:'hidden' }}>
+              <iframe
+                src="https://www.youtube.com/embed/fUTLNk8FiTw?autoplay=1&rel=0"
+                title="Aylus Hour Compiler demo"
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                allowFullScreen
+                style={{ position:'absolute', top:0, left:0, width:'100%', height:'100%', border:0 }}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
       <div className="wire-card" style={{padding:'26px 26px 22px', lineHeight:1.7}}>
-        <span className="badge">User Guide</span>
+        <div style={{display:'flex', alignItems:'center', gap:12, flexWrap:'wrap'}}>
+          <span className="badge">User Guide</span>
+          <button
+            type="button"
+            onClick={() => setShowDemo(true)}
+            style={{ background:'none', border:'none', padding:0, color:'#b3261e', fontFamily:"'Lato', sans-serif", fontSize:14, textDecoration:'underline', cursor:'pointer' }}
+          >Watch demo</button>
+        </div>
         <h1 style={{margin:'12px 0 10px', fontSize:26, lineHeight:1.3}}>AYLUS Accessible Learning Platform</h1>
         <p style={{margin:'0 0 10px', fontSize:15}}>
           We are excited to introduce the <strong>AYLUS Accessible Learning Platform</strong> — one shared home
