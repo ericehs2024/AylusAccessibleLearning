@@ -354,12 +354,12 @@ export default function Platform() {
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
             <h2 style={{ marginBottom: 0, fontFamily:"'Montserrat', sans-serif" }}>Aylus Hour Compiler</h2>
-            <button type="button" className="btn btn-small btn-outline" onClick={openReport} style={{ padding: '6px 12px' }}>Report Issue</button>
           </div>
           <p style={{ color: '#5f6368', fontSize: 14, maxWidth: 720, lineHeight: 1.6, fontFamily:"'Lato', sans-serif", marginTop: 6 }}>
             Paste your branch link, choose a date range, and get a summary of volunteer hours you can download.
           </p>
         </div>
+        <button type="button" className="btn btn-small btn-outline" onClick={openReport} style={{ padding: '6px 12px', marginLeft: 'auto', whiteSpace: 'nowrap' }}>Report an Issue</button>
       </div>
 
       {/* Report Issue form (branch URL prefilled if already entered) */}
