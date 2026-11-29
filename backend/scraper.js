@@ -74,9 +74,12 @@ setInterval(() => {
 function extractAllLinks($) {
   const results = [];
   const seen = new Set();
+  const contentBlocks = $('div.entry-content').length;
+  const allAnchorCount = $('div.entry-content a').length;
+  const liAnchorCount = $('div.entry-content li a').length;
   $('div.entry-content script').remove();
   $('div.entry-content style').remove();
-  $('div.entry-content li a').each((i, el) => {
+  $('div.entry-content a').each((i, el) => {
     const href = $(el).attr('href');
     const text = $(el).text().replace(/\s+/g, ' ').trim();
     if (href && text && !seen.has(href)) {
@@ -84,7 +87,14 @@ function extractAllLinks($) {
       results.push({ url: href, text });
     }
   });
-  console.log(`[links] Extracted ${results.length} links from div.entry-content li`);
+  console.log(`[links] entry-content blocks: ${contentBlocks}, anchors in entry-content: ${allAnchorCount} (${liAnchorCount} inside <li>)`);
+  console.log(`[links] Extracted ${results.length} unique links from div.entry-content a`);
+  if (results.length === 0 && allAnchorCount > 0) {
+    console.log(`[links] WARNING: ${allAnchorCount} anchor(s) found in entry-content but none had both href and text.`);
+  }
+  if (results.length === 0 && allAnchorCount === 0) {
+    console.log('[links] WARNING: entry-content contains no anchors at all - this branch page has no linked activities in its content.');
+  }
   return results;
 }
 
@@ -103,18 +113,28 @@ function extractActivityLinks(allLinks, pageUrl) {
   const seen = new Set();
   const baseHref = new URL(pageUrl).href;
   const pageHost = new URL(pageUrl).hostname;
+  let skippedSelf = 0, skippedDupe = 0, skippedBadUrl = 0, externalCount = 0;
+  const externalHosts = new Map();
   for (const link of allLinks) {
     let absUrl;
-    try { absUrl = new URL(link.url, pageUrl).href; } catch { continue; }
-    if (absUrl === baseHref) continue;
-    if (seen.has(absUrl)) continue;
+    try { absUrl = new URL(link.url, pageUrl).href; } catch { skippedBadUrl++; continue; }
+    if (absUrl === baseHref) { skippedSelf++; continue; }
+    if (seen.has(absUrl)) { skippedDupe++; continue; }
     seen.add(absUrl);
     let linkHost;
-    try { linkHost = new URL(absUrl).hostname; } catch { continue; }
-    if (linkHost !== pageHost && !linkHost.endsWith('aylus.org')) continue;
+    try { linkHost = new URL(absUrl).hostname; } catch { skippedBadUrl++; continue; }
+    if (linkHost !== pageHost && !linkHost.endsWith('aylus.org')) {
+      externalCount++;
+      externalHosts.set(linkHost, (externalHosts.get(linkHost) || 0) + 1);
+      continue;
+    }
     results.push({ url: absUrl, date: null, text: link.text });
   }
-  console.log(`[act] Found ${results.length} activity links (date via Gemini classifier) - filtered external`);
+  const hostSample = [...externalHosts.entries()].slice(0, 5).map(([h, c]) => `${h}(${c})`).join(', ');
+  console.log(`[act] Input ${allLinks.length} links: kept ${results.length} aylus activity link(s), filtered ${externalCount} external${hostSample ? ` [${hostSample}]` : ''}, skipped ${skippedSelf} self / ${skippedDupe} duplicate / ${skippedBadUrl} bad-url`);
+  if (results.length === 0 && allLinks.length > 0) {
+    console.log('[act] WARNING: all extracted links were filtered out (external or self). Gemini will NOT be called.');
+  }
   return results;
 }
 
@@ -491,7 +511,7 @@ function registerScraperRoutes(app) {
       console.log(`[timing] Main page fetched: ${Date.now() - startTime}ms`);
       let rawLinks = extractActivityLinks(allLinks, url);
       if (rawLinks.length === 0) {
-        console.log('[scrape] No entry found');
+        console.log(`[scrape] EARLY EXIT: 0 activity links after extraction (from ${allLinks.length} raw links). Gemini NOT called. Returning empty result.`);
         logRun('success', 'ok: no activity found', 0, 0);
         return res.json({ success: true, data: [], message: 'no activity found' });
       }
@@ -500,7 +520,11 @@ function registerScraperRoutes(app) {
         const filtered = await filterLinksByGeminiDate(rawLinks, effStart, effEnd);
         console.log(`[date-filter] URL classifier result: ${before} → ${filtered.length}`);
         rawLinks = filtered;
-        if (rawLinks.length === 0) { logRun('success', 'ok: no activity in range', 0, 0); return res.json({ success: true, data: [] }); }
+        if (rawLinks.length === 0) {
+          console.log(`[scrape] EARLY EXIT: date filter removed all ${before} activity link(s) for range ${effStart}..${effEnd}. Gemini extraction NOT called. Returning empty result.`);
+          logRun('success', 'ok: no activity in range', 0, 0);
+          return res.json({ success: true, data: [] });
+        }
       }
       console.log(`[scrape] === Fetching ${rawLinks.length} activity pages (15 concurrent) ===`);
       const pageResults = await mapLimit(rawLinks, 15, async (link) => {
@@ -511,12 +535,19 @@ function registerScraperRoutes(app) {
         return { url: link.url, sourceUrl: link.url, date: link.date, text };
       });
       const activityTexts = pageResults.filter(r => r && r.text.trim());
+      const failedPages = pageResults.length - activityTexts.length;
+      console.log(`[scrape] Fetched ${pageResults.length}/${rawLinks.length} activity pages: ${activityTexts.length} with text, ${failedPages} empty/failed`);
       console.log(`[timing] All pages fetched: ${Date.now() - startTime}ms`);
+      if (activityTexts.length === 0) {
+        console.log('[scrape] EARLY EXIT: no activity page text to send to Gemini. Gemini extraction NOT called. Returning empty result.');
+        logRun('success', 'ok: no activity text', 0, 0);
+        return res.json({ success: true, data: [] });
+      }
       console.log(`[scrape] === All pages fetched, sending to Gemini in ${Math.ceil(activityTexts.length/GEMINI_BATCH_SIZE)} chunk(s) ===`);
       console.log(`[timing] Before volunteer extraction: ${Date.now() - startTime}ms`);
       const allVolunteers = await extractVolunteersBatched(activityTexts, effStart, effEnd, aliases);
       console.log(`[timing] Volunteer extraction done: ${Date.now() - startTime}ms`);
-      console.log(`[scrape] Total volunteer records: ${allVolunteers.length}`);
+      console.log(`[scrape] Total volunteer records: ${allVolunteers.length}${allVolunteers.length === 0 ? ' (Gemini processed the activities but returned no records - successful empty result)' : ''}`);
       logRun('success', 'ok', activityTexts.length, allVolunteers.length);
       res.json({ success: true, data: allVolunteers });
     } catch (error) {

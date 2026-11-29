@@ -161,6 +161,12 @@ export default function Platform() {
       setData(records)
       setExpanded({})
       if (records.length === 0) {
+        console.warn('[HourCompiler] scrape returned 0 records (success, not an error). Server logs show why; common causes: no activity links in div.entry-content a, all links external, or none in date range.', {
+          url: url.trim(),
+          startDate: startDate || undefined,
+          endDate: endDate || undefined,
+          payload,
+        })
         setErr('No results found for this link and date range. Try a different link or a wider date range.')
       }
     } catch (e) {

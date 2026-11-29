@@ -34,3 +34,5 @@ create-zip.ps1
 
 # logs
 npm-debug.log*
+
+ssh.md
