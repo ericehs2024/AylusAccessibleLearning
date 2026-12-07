@@ -5,6 +5,7 @@ import App from './App.jsx'
 import './index.css'
 import { AuthProvider } from './context/AuthContext.jsx'
 import { AdminProvider } from './context/AdminContext.jsx'
+import { FeedbackProvider } from './context/FeedbackContext.jsx'
 import { ToastProvider } from './components/Toast.jsx'
 import { initClarity } from './utils/clarity.js'
 
@@ -15,9 +16,11 @@ ReactDOM.createRoot(document.getElementById('root')).render(
     <BrowserRouter>
       <AuthProvider>
         <AdminProvider>
-          <ToastProvider>
-            <App />
-          </ToastProvider>
+          <FeedbackProvider>
+            <ToastProvider>
+              <App />
+            </ToastProvider>
+          </FeedbackProvider>
         </AdminProvider>
       </AuthProvider>
     </BrowserRouter>

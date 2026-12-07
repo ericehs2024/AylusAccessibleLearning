@@ -219,6 +219,18 @@ async function initDb() {
   try { await p.query(`ALTER TABLE contact_messages ADD COLUMN branchUrl VARCHAR(1000)`); } catch (e) { /* already exists */ }
 
   await p.query(`
+    CREATE TABLE IF NOT EXISTS compiler_feedback (
+      id BIGINT AUTO_INCREMENT PRIMARY KEY,
+      hoursSaved DECIMAL(10,2) NULL,
+      review TEXT,
+      branchUrl VARCHAR(1000),
+      page VARCHAR(500),
+      createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      INDEX idx_created (createdAt)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+  `);
+
+  await p.query(`
     CREATE TABLE IF NOT EXISTS submission_limits (
       id BIGINT AUTO_INCREMENT PRIMARY KEY,
       scope VARCHAR(16) NOT NULL,
@@ -992,6 +1004,51 @@ async function getContactMessages(limit = 50, offset = 0) {
   }));
 }
 
+// --- Hour Compiler feedback / likes (thumbs-up button) ---
+async function createCompilerFeedback({ hoursSaved, review, branchUrl, page }) {
+  const hours = hoursSaved !== null && hoursSaved !== undefined && Number.isFinite(Number(hoursSaved))
+    ? Math.max(0, Math.round(Number(hoursSaved) * 100) / 100)
+    : null;
+  const [res] = await getPool().query(
+    'INSERT INTO compiler_feedback (hoursSaved, review, branchUrl, page) VALUES (?,?,?,?)',
+    [
+      hours,
+      review ? String(review).trim().slice(0, 5000) : null,
+      branchUrl ? String(branchUrl).trim().slice(0, 1000) : null,
+      page ? String(page).slice(0, 500) : null,
+    ]
+  );
+  return { id: res.insertId };
+}
+
+async function getCompilerFeedbackStats() {
+  const [rows] = await getPool().query(
+    'SELECT COUNT(*) AS likes, COALESCE(SUM(hoursSaved), 0) AS hoursSaved FROM compiler_feedback'
+  );
+  const r = rows[0] || {};
+  return {
+    likes: Number(r.likes) || 0,
+    hoursSaved: Math.round((Number(r.hoursSaved) || 0) * 100) / 100,
+  };
+}
+
+async function getCompilerFeedback(limit = 100, offset = 0) {
+  limit = Math.min(Math.max(0, parseInt(limit, 10) || 0), 500);
+  offset = Math.max(0, parseInt(offset, 10) || 0);
+  const [rows] = await getPool().query(
+    `SELECT id, hoursSaved, review, branchUrl, page, createdAt
+     FROM compiler_feedback ORDER BY id DESC LIMIT ${limit} OFFSET ${offset}`
+  );
+  return rows.map(r => ({
+    id: r.id,
+    hoursSaved: r.hoursSaved != null ? Number(r.hoursSaved) : null,
+    review: r.review || '',
+    branchUrl: r.branchUrl || '',
+    page: r.page || '',
+    createdAt: toISOStringOrNull(r.createdAt),
+  }));
+}
+
 // --- Daily submission limits (per IP and per branch) ---
 async function consumeSubmissionLimits(scopes, day, limit) {
   const conn = await getPool().getConnection();
@@ -1133,6 +1190,9 @@ module.exports = {
   getIssueReports,
   createContactMessage,
   getContactMessages,
+  createCompilerFeedback,
+  getCompilerFeedbackStats,
+  getCompilerFeedback,
   consumeSubmissionLimits,
   logEvent,
   getAppLogs,

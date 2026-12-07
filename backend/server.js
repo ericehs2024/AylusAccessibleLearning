@@ -991,6 +991,71 @@ app.get('/api/admin/analytics', adminAuth, async (req, res) => {
   }
 });
 
+// --- Hour Compiler feedback / likes (thumbs-up button, rate-limited 5/day per IP) ---
+// GET /api/feedback/stats -> { likes, hoursSaved }
+app.get('/api/feedback/stats', async (req, res) => {
+  try {
+    res.json(await db.getCompilerFeedbackStats());
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: 'DB error' });
+  }
+});
+
+// POST /api/feedback { hoursSaved?, review? } -> { ok, id, message }
+const DAILY_FEEDBACK_LIMIT = 5;
+app.post('/api/feedback', optionalBranchAuth, async (req, res) => {
+  try {
+    const { hoursSaved, review, branchUrl, page } = req.body || {};
+    const rawHours = hoursSaved === undefined || hoursSaved === null ? '' : String(hoursSaved).trim();
+    let hours = null;
+    if (rawHours !== '') {
+      hours = Number(rawHours);
+      if (!Number.isFinite(hours) || hours < 0 || hours > 100000) {
+        return res.status(400).json({ error: 'Please enter a valid number of hours saved.' });
+      }
+      hours = Math.round(hours * 100) / 100;
+    }
+    const cleanReview = String(review || '').trim().slice(0, 5000);
+    const limit = await db.consumeSubmissionLimits(
+      [{ scope: 'compiler_feedback_ip', value: clientIp(req) }],
+      utcDay(),
+      DAILY_FEEDBACK_LIMIT
+    );
+    if (!limit.allowed) {
+      return res.status(429).json({ error: `Daily feedback limit reached (${DAILY_FEEDBACK_LIMIT} per day per IP). Please try again tomorrow.` });
+    }
+    const feedback = await db.createCompilerFeedback({
+      hoursSaved: hours,
+      review: cleanReview || null,
+      branchUrl: branchUrl ? String(branchUrl).slice(0, 1000) : null,
+      page: page ? String(page).slice(0, 500) : '/hour-compiler',
+    });
+    db.logEvent({
+      level: 'info',
+      category: 'feedback',
+      message: 'Hour Compiler feedback submitted',
+      branchId: (req.user && req.user.branchId) || null,
+      meta: { feedbackId: feedback.id, hoursSaved: hours, hasReview: !!cleanReview },
+    });
+    res.status(201).json({ ok: true, id: feedback.id, message: 'Thank you for your feedback!' });
+  } catch (e) {
+    console.error(e);
+    db.logEvent({ level: 'error', category: 'feedback', message: 'Failed to save Hour Compiler feedback', meta: { error: e.message } });
+    res.status(500).json({ error: 'Failed to submit feedback. Please try again.' });
+  }
+});
+
+// Feedback list for the admin panel (newest first)
+app.get('/api/admin/feedback', adminAuth, async (req, res) => {
+  try {
+    res.json(await db.getCompilerFeedback(req.query.limit || 100, req.query.offset || 0));
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: 'DB error' });
+  }
+});
+
 // --- public issue reports (Hour Compiler "Report Issue" form, rate-limited) ---
 // POST /api/reports { email, branchUrl, issue, page? } -> { ok, id, message }
 app.post('/api/reports', optionalBranchAuth, async (req, res) => {

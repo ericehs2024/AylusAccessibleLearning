@@ -194,6 +194,9 @@ export default function Admin(){
   const [contacts, setContacts] = useState([])
   const [contactsLoading, setContactsLoading] = useState(false)
   const [contactsErr, setContactsErr] = useState('')
+  const [feedback, setFeedback] = useState([])
+  const [feedbackLoading, setFeedbackLoading] = useState(false)
+  const [feedbackErr, setFeedbackErr] = useState('')
   const [logs, setLogs] = useState([])
   const [logsLoading, setLogsLoading] = useState(false)
   const [logsErr, setLogsErr] = useState('')
@@ -292,6 +295,18 @@ export default function Admin(){
     }finally{ setContactsLoading(false)}
   }
 
+  const fetchFeedback = async () => {
+    if(!adminToken) return
+    setFeedbackLoading(true); setFeedbackErr('')
+    try{
+      const res = await api.get('/api/admin/feedback?limit=100')
+      setFeedback(res.data)
+    }catch(e){
+      setFeedbackErr(e.response?.data?.error || 'Failed to load feedback')
+      console.error('[Admin] GET /api/admin/feedback failed', e.response?.data || e.message)
+    }finally{ setFeedbackLoading(false)}
+  }
+
   const fetchLogs = async (overrides = {}) => {
     if(!adminToken) return
     const category = overrides.category ?? logCategory
@@ -310,7 +325,7 @@ export default function Admin(){
   }
 
   useEffect(()=>{
-    if(adminToken){ fetchReports(); fetchContacts(); fetchLogs({ category: 'all', q: '' }) }
+    if(adminToken){ fetchReports(); fetchContacts(); fetchFeedback(); fetchLogs({ category: 'all', q: '' }) }
   }, [adminToken])
 
   const handleLogin = async (e)=>{
@@ -492,6 +507,42 @@ export default function Admin(){
 
       <div className="wire-card" style={{marginBottom:20}}>
         <div style={{display:'flex', justifyContent:'space-between', alignItems:'center', gap:10, flexWrap:'wrap', marginBottom:6}}>
+          <h3 style={{fontFamily:'Arial, Helvetica, sans-serif', fontSize:14, fontWeight:800, margin:0}}>Hour Compiler Feedback ({feedback.length})</h3>
+          <button type="button" className="btn btn-small btn-outline" onClick={fetchFeedback}>Refresh</button>
+        </div>
+        <p style={{fontSize:12, color:'#333', marginBottom:14}}>
+          Submitted when visitors click the Hour Compiler thumbs-up button (newest first, up to 100).
+          {' '}Entries shown: <strong>{feedback.length}</strong>, hours saved in these entries: <strong>{Math.round(feedback.reduce((s, f) => s + (Number(f.hoursSaved) || 0), 0) * 100) / 100}</strong>.
+        </p>
+        {feedbackLoading && <div style={{fontSize:13, color:'#555'}}>Loading feedback...</div>}
+        {feedbackErr && <div style={{background:'#fce8e6', color:'#b3261e', padding:10, fontSize:13, border:'3px solid #000', marginBottom:10}}>{feedbackErr}</div>}
+        {!feedbackLoading && !feedbackErr && feedback.length === 0 && <div style={{fontSize:13, color:'#555'}}>No feedback yet.</div>}
+        {!feedbackLoading && feedback.length > 0 && (
+          <div style={{overflowX:'auto'}}>
+            <table style={{width:'100%', borderCollapse:'collapse', fontSize:12}}>
+              <thead>
+                <tr style={{textAlign:'left', borderBottom:'3px solid #000'}}>
+                  <th style={{padding:'8px 6px'}}>When</th>
+                  <th style={{padding:'8px 6px', textAlign:'right'}}>Hours saved</th>
+                  <th style={{padding:'8px 6px'}}>Review</th>
+                </tr>
+              </thead>
+              <tbody>
+                {feedback.map(f => (
+                  <tr key={f.id} style={{borderBottom:'1px solid #000', verticalAlign:'top'}}>
+                    <td style={{padding:'8px 6px', whiteSpace:'nowrap'}}>{f.createdAt ? new Date(f.createdAt).toLocaleString() : '—'}</td>
+                    <td style={{padding:'8px 6px', textAlign:'right', fontWeight:700}}>{f.hoursSaved != null ? f.hoursSaved : '—'}</td>
+                    <td style={{padding:'8px 6px', whiteSpace:'pre-wrap'}}>{f.review || '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      <div className="wire-card" style={{marginBottom:20}}>
+        <div style={{display:'flex', justifyContent:'space-between', alignItems:'center', gap:10, flexWrap:'wrap', marginBottom:6}}>
           <h3 style={{fontFamily:'Arial, Helvetica, sans-serif', fontSize:14, fontWeight:800, margin:0}}>Contact Messages ({contacts.length})</h3>
           <button type="button" className="btn btn-small btn-outline" onClick={fetchContacts}>Refresh</button>
         </div>
@@ -540,6 +591,7 @@ export default function Admin(){
               <option value="hour-compiler">hour-compiler</option>
               <option value="report">report</option>
               <option value="contact">contact</option>
+              <option value="feedback">feedback</option>
               <option value="general">general</option>
             </select>
           </div>

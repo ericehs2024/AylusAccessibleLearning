@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import api from '../api'
+import { useFeedback } from '../context/FeedbackContext'
 
 function toCsv(rows) {
   if (!rows || rows.length === 0) return ''
@@ -102,6 +103,7 @@ function applyMergesToEntries(baseEntries, merges) {
 }
 
 export default function Platform() {
+  const { likes, hoursSaved, openPrompt, markPending, formatHours } = useFeedback()
   const [searchParams] = useSearchParams()
   const [url, setUrl] = useState(() => searchParams.get('url') || searchParams.get('branch') || '')
   const [startDate, setStartDate] = useState(() => searchParams.get('start') || searchParams.get('startDate') || '')
@@ -217,6 +219,7 @@ export default function Platform() {
       const records = payload.data || payload.records || []
       setData(records)
       setExpanded({})
+      if (records.length > 0) markPending()
       if (records.length === 0) {
         console.warn('[HourCompiler] scrape returned 0 records (success, not an error). Server logs show why; common causes: no activity links in div.entry-content a, all links external, or none in date range.', {
           url: url.trim(),
@@ -399,6 +402,20 @@ export default function Platform() {
         <div style={{ minWidth: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
             <h2 style={{ marginBottom: 0, fontFamily:"'Montserrat', sans-serif" }}>Aylus Hour Compiler</h2>
+            <span className="feedback-like">
+              <button
+                type="button"
+                onClick={openPrompt}
+                aria-label={`Like the Hour Compiler. ${likes} like${likes === 1 ? '' : 's'} so far${hoursSaved > 0 ? `. Aylus members saved total hours: ${formatHours(hoursSaved)}` : ''}.`}
+                style={{ display:'inline-flex', alignItems:'center', gap:6, background:'#fff', border:'2px solid #111', borderRadius:999, padding:'4px 14px 4px 10px', cursor:'pointer', fontFamily:"'Montserrat', sans-serif", fontWeight:800, fontSize:15, color:'#111', lineHeight:1 }}
+              >
+                <span aria-hidden="true" style={{ fontSize:26, lineHeight:1 }}>👍</span>
+                <span>{likes}</span>
+              </button>
+              {hoursSaved > 0 && (
+                <span role="tooltip" className="feedback-tooltip">Aylus members saved total hours: {formatHours(hoursSaved)}</span>
+              )}
+            </span>
             <button
               type="button"
               onClick={() => setShowDemo(true)}
