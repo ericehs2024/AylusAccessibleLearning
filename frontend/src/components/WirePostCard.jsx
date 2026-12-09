@@ -22,9 +22,6 @@ export default function WirePostCard({ post, branchName }){
                 {post.title || 'Untitled Post'}
               </Link>
             </h3>
-            <Link to={postUrl} className="wire-more-btn wire-more-top" aria-label={`Open post ${post.title}`}>
-              Click to see more
-            </Link>
           </div>
           {post.volunteersNeeded != null && Number(post.volunteersNeeded) > 0 && (post.volunteerStatus !== 'closed') && (
             <div style={{marginBottom:8}}><span className="badge">🙋 {post.volunteersNeeded} volunteer{Number(post.volunteersNeeded) === 1 ? '' : 's'} needed · Open</span></div>

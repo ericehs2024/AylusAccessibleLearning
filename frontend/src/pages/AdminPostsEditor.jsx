@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { useParams, Link } from 'react-router-dom'
+import QRCode from 'qrcode'
 import api from '../api'
 import EditableSections from '../components/EditableSections'
 import SectionView from '../components/SectionView'
@@ -100,9 +101,22 @@ export default function AdminPostsEditor(){
   const [editVolunteersNeeded, setEditVolunteersNeeded] = useState('')
   const [editVolunteerStatus, setEditVolunteerStatus] = useState('')
   const [editDate, setEditDate] = useState('')
+  const [qr, setQr] = useState(null) // { loading?, dataUrl?, url, title, postId }
 
   const load = ()=> api.get(`/api/branches/${id}/posts`).then(r=>setPosts(r.data))
   useEffect(()=>{ load() },[id])
+
+  useEffect(() => {
+    if (!qr) return
+    const onKey = (e) => { if (e.key === 'Escape') setQr(null) }
+    document.addEventListener('keydown', onKey)
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => {
+      document.removeEventListener('keydown', onKey)
+      document.body.style.overflow = prevOverflow
+    }
+  }, [qr])
 
   const isBranchOwner = user && user.branchId === id
   const isSuperAdmin = isAdminAuthed
@@ -122,6 +136,19 @@ export default function AdminPostsEditor(){
     setEditVolunteersNeeded(p.volunteersNeeded != null ? String(p.volunteersNeeded) : '')
     setEditVolunteerStatus(p.volunteerStatus || '')
     setEditDate(toLocalDateTimeInputValue(p.date))
+  }
+
+  const openQr = async (p) => {
+    const url = `${window.location.origin}/branches/${id}/posts/${p.id}`
+    setQr({ loading: true, url, title: p.title, postId: p.id })
+    try {
+      const dataUrl = await QRCode.toDataURL(url, { width: 1024, margin: 2, errorCorrectionLevel: 'M' })
+      setQr({ dataUrl, url, title: p.title, postId: p.id })
+    } catch (e) {
+      console.error('[AdminPostsEditor] QR generation failed', e)
+      setQr(null)
+      toast('Could not generate QR code', 'error')
+    }
   }
   // Auto-rule (edit form): entering a headcount > 0 flips a blank status to Open
   const onEditVolunteersNeededChange = (v)=>{
@@ -178,6 +205,13 @@ export default function AdminPostsEditor(){
           <div key={p.id} className="card post-card">
             <div className="post-meta">
               <span>{formatDateTime(p.date)}</span>
+              <button
+                type="button"
+                className="btn btn-small btn-outline"
+                onClick={()=>openQr(p)}
+                aria-label={`Show QR code for ${p.title}`}
+                style={{marginLeft:'auto', padding:'3px 10px', fontSize:11, whiteSpace:'nowrap', textTransform:'none'}}
+              >QR code</button>
             </div>
             {editing===p.id ? (
               <>
@@ -216,6 +250,49 @@ export default function AdminPostsEditor(){
           </div>
         ))
       }
+
+      {qr && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`QR code for ${qr.title || 'post'}`}
+          onClick={()=>setQr(null)}
+          style={{position:'fixed', inset:0, background:'rgba(17,17,17,0.8)', zIndex:10000, display:'flex', alignItems:'center', justifyContent:'center', padding:20}}
+        >
+          <div
+            onClick={e=>e.stopPropagation()}
+            style={{position:'relative', background:'#fff', border:'2px solid #111', borderRadius:6, padding:'22px 20px 18px', width:'100%', maxWidth:400, textAlign:'center'}}
+          >
+            <button
+              type="button"
+              onClick={()=>setQr(null)}
+              aria-label="Close QR code"
+              style={{position:'absolute', top:6, right:8, background:'none', border:'none', fontSize:24, lineHeight:1, cursor:'pointer', color:'#111', fontWeight:700}}
+            >×</button>
+            <h3 style={{margin:'0 0 4px', fontFamily:"'Montserrat', sans-serif", fontSize:16}}>{qr.title || 'Post'}</h3>
+            <p style={{fontSize:11, color:'#5f6368', margin:'0 0 14px', wordBreak:'break-all'}}>{qr.url}</p>
+            {qr.loading ? (
+              <div style={{padding:'48px 0', fontSize:13, color:'#333'}}>Generating QR code…</div>
+            ) : (
+              <>
+                <img
+                  src={qr.dataUrl}
+                  alt={`QR code linking to ${qr.title || 'post'}`}
+                  style={{width:'100%', maxWidth:280, height:'auto', border:'1px solid #e5e5e5', borderRadius:4, display:'block', margin:'0 auto'}}
+                />
+                <div style={{display:'flex', gap:10, justifyContent:'center', marginTop:16, flexWrap:'wrap'}}>
+                  <a
+                    href={qr.dataUrl}
+                    download={`aylus-${qr.postId}-qr.png`}
+                    className="btn btn-small"
+                  >Download PNG</a>
+                  <button type="button" className="btn btn-small btn-outline" onClick={()=>setQr(null)}>Close</button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   )
 }

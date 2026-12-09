@@ -1,6 +1,7 @@
 import React from 'react'
 import api from '../api'
 import { useToast } from './Toast'
+import RichTextEditor from './RichTextEditor'
 
 export default function EditableSections({ sections, setSections }){
   const addSection = () => {
@@ -59,7 +60,11 @@ export default function EditableSections({ sections, setSections }){
           {s.image && <img src={s.image} alt="preview" className="preview" />}
 
           <label className="label" style={{marginTop:10, display:'block'}}>Text</label>
-          <textarea className="textarea" value={s.text} onChange={e=>update(idx,'text', e.target.value)} placeholder="Write content for this section..." />
+          <RichTextEditor
+            value={s.text}
+            onChange={v=>update(idx,'text', v)}
+            placeholder="Write content for this section..."
+          />
         </div>
       ))}
       <button type="button" className="btn btn-outline" onClick={addSection}>+ Add Paragraph</button>

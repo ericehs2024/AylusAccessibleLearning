@@ -75,7 +75,7 @@ export default function PostDetail(){
       </div>
 
       <article className="wire-card" style={{marginBottom:20}}>
-        <h1 className="wire-card-title" style={{fontSize:20, marginBottom:6}}>{post.title}</h1>
+        <h1 className="wire-card-title" style={{fontSize:16, marginBottom:12}}>{post.title}</h1>
         <div className="wire-inline-row" style={{marginBottom:12}}>
           <div className="wire-field"><span className="wire-label">BRANCH</span><span className="wire-meta-branch" style={{marginBottom:0}}>{post.branchName}</span></div>
           <div className="wire-field"><span className="wire-label">DATE</span><span>{dateOnly}</span></div>
